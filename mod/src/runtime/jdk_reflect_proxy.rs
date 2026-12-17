@@ -69,6 +69,19 @@ fn npe(message: Option<&str>) -> NativeError {
     }
 }
 
+/// `NoSuchMethodException` for a `Lookup#findStatic`/`findVirtual` on a
+/// host-modelled type whose member the JDK table does not list.
+fn no_such_lookup_method(class: &str, name: &str) -> NativeError {
+    NativeError::UncaughtException {
+        class: "java/lang/NoSuchMethodException".into(),
+        message: Some(format!(
+            "no such method: {}.{name}",
+            class.replace('/', ".")
+        )),
+        frame: None,
+    }
+}
+
 impl<H: Host> Runtime<'_, H> {
     /// The proxy and method-handle calls this module answers, or `None`.
     pub(super) fn invoke_reflect_proxy(
@@ -457,7 +470,9 @@ impl<H: Host> Runtime<'_, H> {
             // method the model holds becomes a handle; anything else is the
             // JDK's `NoSuchMethodException` (a caller probing `valueOf` on a
             // JDK type takes its fallback), since the bounded runtime cannot
-            // bind a JDK method to a handle.
+            // bind a JDK method to a handle. A library type the runtime holds
+            // no class file for (not a host-modelled type) has no method table
+            // here, so the lookup is counted instead of reporting a miss.
             (
                 "java/lang/invoke/MethodHandles$Lookup",
                 "findStatic" | "findVirtual",
@@ -472,23 +487,31 @@ impl<H: Host> Runtime<'_, H> {
                     return Err(npe(None));
                 };
                 let class = class.replace('.', "/");
+                let Some(file) = self.class(&class) else {
+                    if !self.host.models_class(&class) {
+                        // A library type whose method table the model does not
+                        // hold: the lookup can be answered neither way, so
+                        // count it rather than throw `NoSuchMethodException`.
+                        return self.host.unknown_operand_call(r).map(Some);
+                    }
+                    return Err(no_such_lookup_method(&class, &name));
+                };
                 let wanted_static = r.name == "findStatic";
                 let descriptor = args
                     .get(2)
                     .and_then(host_invoke::method_type_of)
                     .map(str::to_owned);
-                let found = self.class(&class).and_then(|file| {
-                    file.methods
-                        .iter()
-                        .find(|method| {
-                            method.name == name
-                                && method.is_static() == wanted_static
-                                && descriptor
-                                    .as_deref()
-                                    .is_none_or(|descriptor| method.descriptor == descriptor)
-                        })
-                        .map(|method| method.descriptor.clone())
-                });
+                let found = file
+                    .methods
+                    .iter()
+                    .find(|method| {
+                        method.name == name
+                            && method.is_static() == wanted_static
+                            && descriptor
+                                .as_deref()
+                                .is_none_or(|descriptor| method.descriptor == descriptor)
+                    })
+                    .map(|method| method.descriptor.clone());
                 let kind = if wanted_static { "static" } else { "virtual" };
                 match found {
                     Some(descriptor) => Ok(method_handles::direct_handle(
@@ -497,14 +520,7 @@ impl<H: Host> Runtime<'_, H> {
                         &name,
                         &descriptor,
                     )),
-                    None => Err(NativeError::UncaughtException {
-                        class: "java/lang/NoSuchMethodException".into(),
-                        message: Some(format!(
-                            "no such method: {}.{name}",
-                            class.replace('/', ".")
-                        )),
-                        frame: None,
-                    }),
+                    None => Err(no_such_lookup_method(&class, &name)),
                 }
             }
             (
@@ -520,15 +536,25 @@ impl<H: Host> Runtime<'_, H> {
                     return Err(npe(None));
                 };
                 // A constructor's type returns `void`; the descriptor matches
-                // `<init>` exactly.
+                // `<init>` exactly. A library type the runtime holds no class
+                // file for has no constructor table here: counted.
                 let descriptor = args
                     .get(1)
                     .and_then(host_invoke::method_type_of)
                     .map(str::to_owned);
-                let found = descriptor.as_deref().is_some_and(|descriptor| {
-                    self.class(&class)
-                        .is_some_and(|file| file.method("<init>", descriptor).is_some())
-                });
+                let Some(file) = self.class(&class) else {
+                    if !self.host.models_class(&class) {
+                        return self.host.unknown_operand_call(r).map(Some);
+                    }
+                    return Err(NativeError::UncaughtException {
+                        class: "java/lang/NoSuchMethodException".into(),
+                        message: Some(format!("no such constructor: {}", class.replace('/', "."))),
+                        frame: None,
+                    });
+                };
+                let found = descriptor
+                    .as_deref()
+                    .is_some_and(|descriptor| file.method("<init>", descriptor).is_some());
                 match (found, descriptor) {
                     (true, Some(descriptor)) => Ok(method_handles::direct_handle(
                         "new",
