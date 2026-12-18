@@ -511,6 +511,12 @@ impl<H: Host> Runtime<'_, H> {
                     return Err(npe(None));
                 };
                 let class = class.replace('.', "/");
+                if name.starts_with('<') {
+                    // `Lookup.checkMethodName` rejects reserved names such as
+                    // `<init>` and `<clinit>` before member resolution, even
+                    // when the class has no method table here.
+                    return Err(no_such_lookup_method(&class, &name));
+                }
                 let descriptor = args
                     .get(2)
                     .and_then(host_invoke::method_type_of)

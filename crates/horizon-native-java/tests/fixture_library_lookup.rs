@@ -75,6 +75,25 @@ public class Probe {
         }
     }
 
+    public static String reservedLookupNames() throws Throwable {
+        String out = "";
+        try {
+            MethodHandles.publicLookup()
+                .findStatic(Library.class, "<clinit>", MethodType.methodType(void.class));
+            out += "s-found";
+        } catch (NoSuchMethodException missing) {
+            out += "s-no-such-method";
+        }
+        try {
+            MethodHandles.publicLookup()
+                .findVirtual(Library.class, "<init>", MethodType.methodType(void.class));
+            out += "|v-found";
+        } catch (NoSuchMethodException missing) {
+            out += "|v-no-such-method";
+        }
+        return out;
+    }
+
     public static String heldClassMiss() throws Throwable {
         try {
             MethodHandles.publicLookup()
@@ -277,6 +296,14 @@ fn unheld_library_lookups_are_counted_instead_of_no_such_method() {
     let (text, counted) = fixture.text_and_count("unheldLibraryLookups");
     assert_eq!(text, "v-counted|s-counted|c-counted");
     assert_eq!(counted, 3, "each unheld library lookup should be counted");
+}
+
+#[test]
+fn reserved_lookup_names_throw_no_such_method_without_counting() {
+    let fixture = Fixture::build("reserved");
+    let (text, counted) = fixture.text_and_count("reservedLookupNames");
+    assert_eq!(text, "s-no-such-method|v-no-such-method");
+    assert_eq!(counted, 0);
 }
 
 #[test]
