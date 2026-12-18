@@ -550,14 +550,21 @@ impl<H: Host> Runtime<'_, H> {
                     .and_then(host_invoke::method_type_of)
                     .map(str::to_owned);
                 let Some(file) = self.class(&class) else {
-                    if !has_no_constructors(&class) && !self.host.models_class(&class) {
-                        return self.host.unknown_operand_call(r).map(Some);
-                    }
-                    return Err(NativeError::UncaughtException {
+                    let no_such_constructor = || NativeError::UncaughtException {
                         class: "java/lang/NoSuchMethodException".into(),
                         message: Some(format!("no such constructor: {}", class.replace('/', "."))),
                         frame: None,
-                    });
+                    };
+                    if descriptor
+                        .as_deref()
+                        .is_some_and(|descriptor| !descriptor.ends_with(")V"))
+                    {
+                        return Err(no_such_constructor());
+                    }
+                    if !has_no_constructors(&class) && !self.host.models_class(&class) {
+                        return self.host.unknown_operand_call(r).map(Some);
+                    }
+                    return Err(no_such_constructor());
                 };
                 let found = descriptor
                     .as_deref()

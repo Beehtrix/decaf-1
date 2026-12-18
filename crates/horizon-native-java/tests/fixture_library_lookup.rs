@@ -65,6 +65,16 @@ public class Probe {
         return out;
     }
 
+    public static String nonVoidConstructorLookup() throws Throwable {
+        try {
+            MethodHandles.publicLookup()
+                .findConstructor(LibraryClass.class, MethodType.methodType(LibraryClass.class));
+            return "found";
+        } catch (NoSuchMethodException missing) {
+            return "no-such-method";
+        }
+    }
+
     public static String heldClassMiss() throws Throwable {
         try {
             MethodHandles.publicLookup()
@@ -233,6 +243,14 @@ fn unheld_library_lookups_are_counted_instead_of_no_such_method() {
 fn a_miss_on_a_held_class_still_throws_no_such_method() {
     let fixture = Fixture::build("held");
     let (text, counted) = fixture.text_and_count("heldClassMiss");
+    assert_eq!(text, "no-such-method");
+    assert_eq!(counted, 0);
+}
+
+#[test]
+fn non_void_constructor_descriptor_is_a_definite_miss() {
+    let fixture = Fixture::build("non-void-ctor");
+    let (text, counted) = fixture.text_and_count("nonVoidConstructorLookup");
     assert_eq!(text, "no-such-method");
     assert_eq!(counted, 0);
 }
