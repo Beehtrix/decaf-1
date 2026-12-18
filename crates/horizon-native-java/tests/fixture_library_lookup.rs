@@ -74,6 +74,39 @@ public class Probe {
             return "no-such-method";
         }
     }
+
+    public static String primitiveAndArrayLookups() throws Throwable {
+        String out = "";
+        try {
+            MethodHandles.publicLookup()
+                .findConstructor(int.class, MethodType.methodType(void.class));
+            out += "c-found";
+        } catch (NoSuchMethodException missing) {
+            out += "c-no-such-method";
+        }
+        try {
+            MethodHandles.publicLookup()
+                .findConstructor(String[].class, MethodType.methodType(void.class));
+            out += "|ac-found";
+        } catch (NoSuchMethodException missing) {
+            out += "|ac-no-such-method";
+        }
+        try {
+            MethodHandles.publicLookup()
+                .findStatic(int.class, "missing", MethodType.methodType(void.class));
+            out += "|s-found";
+        } catch (NoSuchMethodException missing) {
+            out += "|s-no-such-method";
+        }
+        try {
+            MethodHandles.publicLookup()
+                .findVirtual(int.class, "missing", MethodType.methodType(void.class));
+            out += "|v-found";
+        } catch (NoSuchMethodException missing) {
+            out += "|v-no-such-method";
+        }
+        return out;
+    }
 }
 "##;
 
@@ -201,5 +234,16 @@ fn a_miss_on_a_held_class_still_throws_no_such_method() {
     let fixture = Fixture::build("held");
     let (text, counted) = fixture.text_and_count("heldClassMiss");
     assert_eq!(text, "no-such-method");
+    assert_eq!(counted, 0);
+}
+
+#[test]
+fn primitive_and_array_lookups_throw_no_such_method_without_counting() {
+    let fixture = Fixture::build("primitive-array");
+    let (text, counted) = fixture.text_and_count("primitiveAndArrayLookups");
+    assert_eq!(
+        text,
+        "c-no-such-method|ac-no-such-method|s-no-such-method|v-no-such-method"
+    );
     assert_eq!(counted, 0);
 }
