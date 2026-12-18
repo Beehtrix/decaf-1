@@ -69,6 +69,12 @@ fn npe(message: Option<&str>) -> NativeError {
     }
 }
 
+/// Whether `class` is a primitive or array class: the runtime holds no class
+/// file for it, but it is known to have no constructors.
+fn has_no_constructors(class: &str) -> bool {
+    crate::runtime::host_class::is_primitive(class) || class.starts_with('[')
+}
+
 /// `NoSuchMethodException` for a `Lookup#findStatic`/`findVirtual` on a
 /// host-modelled type whose member the JDK table does not list.
 fn no_such_lookup_method(class: &str, name: &str) -> NativeError {
@@ -488,10 +494,14 @@ impl<H: Host> Runtime<'_, H> {
                 };
                 let class = class.replace('.', "/");
                 let Some(file) = self.class(&class) else {
-                    if !self.host.models_class(&class) {
+                    let definitely_absent = crate::runtime::host_class::is_primitive(&class)
+                        || (r.name == "findStatic" && class.starts_with('['));
+                    if !self.host.models_class(&class) && !definitely_absent {
                         // A library type whose method table the model does not
                         // hold: the lookup can be answered neither way, so
                         // count it rather than throw `NoSuchMethodException`.
+                        // A primitive class has no members, and an array class
+                        // has no static methods.
                         return self.host.unknown_operand_call(r).map(Some);
                     }
                     return Err(no_such_lookup_method(&class, &name));
@@ -543,14 +553,21 @@ impl<H: Host> Runtime<'_, H> {
                     .and_then(host_invoke::method_type_of)
                     .map(str::to_owned);
                 let Some(file) = self.class(&class) else {
-                    if !self.host.models_class(&class) {
-                        return self.host.unknown_operand_call(r).map(Some);
-                    }
-                    return Err(NativeError::UncaughtException {
+                    let no_such_constructor = || NativeError::UncaughtException {
                         class: "java/lang/NoSuchMethodException".into(),
                         message: Some(format!("no such constructor: {}", class.replace('/', "."))),
                         frame: None,
-                    });
+                    };
+                    if descriptor
+                        .as_deref()
+                        .is_some_and(|descriptor| !descriptor.ends_with(")V"))
+                    {
+                        return Err(no_such_constructor());
+                    }
+                    if !has_no_constructors(&class) && !self.host.models_class(&class) {
+                        return self.host.unknown_operand_call(r).map(Some);
+                    }
+                    return Err(no_such_constructor());
                 };
                 let found = descriptor
                     .as_deref()

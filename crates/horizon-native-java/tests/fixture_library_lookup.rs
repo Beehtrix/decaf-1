@@ -115,6 +115,13 @@ public class Probe {
         } catch (NoSuchMethodException missing) {
             out += "|v-no-such-method";
         }
+        try {
+            MethodHandles.publicLookup()
+                .findStatic(String[].class, "valueOf", MethodType.methodType(String.class, String.class));
+            out += "|as-found";
+        } catch (NoSuchMethodException missing) {
+            out += "|as-no-such-method";
+        }
         return out;
     }
 }
@@ -261,7 +268,7 @@ fn primitive_and_array_lookups_throw_no_such_method_without_counting() {
     let (text, counted) = fixture.text_and_count("primitiveAndArrayLookups");
     assert_eq!(
         text,
-        "c-no-such-method|ac-no-such-method|s-no-such-method|v-no-such-method"
+        "c-no-such-method|ac-no-such-method|s-no-such-method|v-no-such-method|as-no-such-method"
     );
     assert_eq!(counted, 0);
 }

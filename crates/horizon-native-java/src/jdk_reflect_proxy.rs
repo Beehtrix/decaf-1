@@ -494,11 +494,14 @@ impl<H: Host> Runtime<'_, H> {
                 };
                 let class = class.replace('.', "/");
                 let Some(file) = self.class(&class) else {
-                    if !self.host.models_class(&class) && !crate::host_class::is_primitive(&class) {
+                    let definitely_absent = crate::host_class::is_primitive(&class)
+                        || (r.name == "findStatic" && class.starts_with('['));
+                    if !self.host.models_class(&class) && !definitely_absent {
                         // A library type whose method table the model does not
                         // hold: the lookup can be answered neither way, so
                         // count it rather than throw `NoSuchMethodException`.
-                        // A primitive class is known to have no members.
+                        // A primitive class has no members, and an array class
+                        // has no static methods.
                         return self.host.unknown_operand_call(r).map(Some);
                     }
                     return Err(no_such_lookup_method(&class, &name));
