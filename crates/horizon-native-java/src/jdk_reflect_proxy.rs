@@ -75,6 +75,24 @@ fn has_no_constructors(class: &str) -> bool {
     crate::host_class::is_primitive(class) || class.starts_with('[')
 }
 
+/// Whether an array class has a virtual method with this name and descriptor.
+/// Arrays cannot gain methods from their element type: only `Object`'s public
+/// methods and the array's special `clone()Object` exist. `None` is kept
+/// conservative so an unreadable descriptor is counted, not rejected.
+fn array_virtual_method(name: &str, descriptor: Option<&str>) -> bool {
+    let descriptors: &[&str] = match name {
+        "clone" => &["()Ljava/lang/Object;"],
+        "equals" => &["(Ljava/lang/Object;)Z"],
+        "hashCode" => &["()I"],
+        "toString" => &["()Ljava/lang/String;"],
+        "getClass" => &["()Ljava/lang/Class;"],
+        "notify" | "notifyAll" => &["()V"],
+        "wait" => &["()V", "(J)V", "(JI)V"],
+        _ => return false,
+    };
+    descriptor.is_none_or(|descriptor| descriptors.contains(&descriptor))
+}
+
 /// `NoSuchMethodException` for a `Lookup#findStatic`/`findVirtual` on a
 /// host-modelled type whose member the JDK table does not list.
 fn no_such_lookup_method(class: &str, name: &str) -> NativeError {
@@ -493,24 +511,27 @@ impl<H: Host> Runtime<'_, H> {
                     return Err(npe(None));
                 };
                 let class = class.replace('.', "/");
+                let descriptor = args
+                    .get(2)
+                    .and_then(host_invoke::method_type_of)
+                    .map(str::to_owned);
                 let Some(file) = self.class(&class) else {
                     let definitely_absent = crate::host_class::is_primitive(&class)
-                        || (r.name == "findStatic" && class.starts_with('['));
+                        || (class.starts_with('[')
+                            && (r.name == "findStatic"
+                                || !array_virtual_method(&name, descriptor.as_deref())));
                     if !self.host.models_class(&class) && !definitely_absent {
                         // A library type whose method table the model does not
                         // hold: the lookup can be answered neither way, so
                         // count it rather than throw `NoSuchMethodException`.
-                        // A primitive class has no members, and an array class
-                        // has no static methods.
+                        // A primitive class has no members; an array class has
+                        // no static methods and only inherited Object methods
+                        // (plus its special clone) virtually.
                         return self.host.unknown_operand_call(r).map(Some);
                     }
                     return Err(no_such_lookup_method(&class, &name));
                 };
                 let wanted_static = r.name == "findStatic";
-                let descriptor = args
-                    .get(2)
-                    .and_then(host_invoke::method_type_of)
-                    .map(str::to_owned);
                 let found = file
                     .methods
                     .iter()

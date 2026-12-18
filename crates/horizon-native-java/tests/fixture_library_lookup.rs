@@ -85,6 +85,39 @@ public class Probe {
         }
     }
 
+    public static String arrayVirtualLookups() throws Throwable {
+        String out = "";
+        try {
+            MethodHandles.publicLookup()
+                .findVirtual(String[].class, "iterator", MethodType.methodType(java.util.Iterator.class));
+            out += "iterator-found";
+        } catch (NoSuchMethodException missing) {
+            out += "iterator-no-such-method";
+        }
+        try {
+            MethodHandles.publicLookup()
+                .findVirtual(String[].class, "toString", MethodType.methodType(String.class));
+            out += "|toString-not-miss";
+        } catch (NoSuchMethodException missing) {
+            out += "|toString-no-such-method";
+        }
+        try {
+            MethodHandles.publicLookup()
+                .findVirtual(String[].class, "clone", MethodType.methodType(Object.class));
+            out += "|clone-not-miss";
+        } catch (NoSuchMethodException missing) {
+            out += "|clone-no-such-method";
+        }
+        try {
+            MethodHandles.publicLookup()
+                .findVirtual(String[].class, "clone", MethodType.methodType(String[].class));
+            out += "|cloneArray-found";
+        } catch (NoSuchMethodException missing) {
+            out += "|cloneArray-no-such-method";
+        }
+        return out;
+    }
+
     public static String primitiveAndArrayLookups() throws Throwable {
         String out = "";
         try {
@@ -271,4 +304,15 @@ fn primitive_and_array_lookups_throw_no_such_method_without_counting() {
         "c-no-such-method|ac-no-such-method|s-no-such-method|v-no-such-method|as-no-such-method"
     );
     assert_eq!(counted, 0);
+}
+
+#[test]
+fn array_virtual_lookup_misses_are_definite_but_inherited_methods_remain_valid() {
+    let fixture = Fixture::build("array-virtual");
+    let (text, counted) = fixture.text_and_count("arrayVirtualLookups");
+    assert_eq!(
+        text,
+        "iterator-no-such-method|toString-not-miss|clone-not-miss|cloneArray-no-such-method"
+    );
+    assert_eq!(counted, 2);
 }
