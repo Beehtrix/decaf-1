@@ -550,6 +550,9 @@ pub enum HostKind {
     FabricVersion,
     /// `java.time.Duration`: key its nanoseconds (`host_jdk_value.rs`).
     Duration,
+    /// `java.time.format.DateTimeFormatter` of `ofPattern`: key a serial, the pattern and the
+    /// locale (`datetime_formatter.rs`).
+    DateTimeFormatter,
     /// `java.net.URI`: key its text (`host_jdk_value.rs`).
     Uri,
     /// The `DecimalFormat` of `NumberFormat.get*Instance(Locale)`: key a serial, the factory
@@ -2610,6 +2613,14 @@ const KINDS: &[KindInfo] = &[
         // Every zero duration is `Duration.ZERO`.
         canonical: crate::host_jdk_value::duration_canonical,
         methods: &crate::host_jdk_value::DURATION_METHODS,
+    },
+    KindInfo {
+        kind: HostKind::DateTimeFormatter,
+        tag: "dtfm",
+        class: ClassRule::Fixed("java/time/format/DateTimeFormatter"),
+        // A serial per `ofPattern` call: the class has no `equals`, a key is one object.
+        canonical: always_canonical,
+        methods: &crate::datetime_formatter::METHODS,
     },
     KindInfo {
         kind: HostKind::Uri,

@@ -79,6 +79,8 @@ mod commons_lang;
 mod commons_pair;
 mod concurrent_sync;
 pub mod content;
+mod datetime_formatter;
+mod datetime_pattern;
 mod declarations_content;
 pub mod dependencies;
 mod dfu_codec;
@@ -11348,6 +11350,9 @@ impl Host for StdHost {
         if let Some(value) = block_use::static_call(self, r, args) {
             return value;
         }
+        if let Some(value) = datetime_formatter::static_call(self, r, args) {
+            return value;
+        }
         if menu_models::is_menu_class(&r.owner)
             && let Some(value) =
                 menu_models::static_call(&mut self.menu_states, &mut self.next_menu_object, r, args)
@@ -12888,6 +12893,9 @@ impl Host for StdHost {
         args: &[Value],
     ) -> Result<Value, NativeError> {
         unknown_observation::check_host(self, r, Some(receiver), args)?;
+        if let Some(value) = datetime_formatter::instance_call(self, r, receiver, args) {
+            return value;
+        }
         if let Some(value) = number_format::instance_call(self, r, receiver, args) {
             return value;
         }
