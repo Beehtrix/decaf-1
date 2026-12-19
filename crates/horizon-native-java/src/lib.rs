@@ -31352,7 +31352,9 @@ impl<H: Host> Runtime<'_, H> {
             // `it::next`/`e::nextElement` bound to a host iterator or enumeration: its cursor,
             // fail-fast guard and enumeration model are the chain's (`iteration_guard.rs`,
             // `host_iterator.rs`), so the call runs through it as a direct call does.
-            if host_iterator::marker(&receiver).is_some() {
+            if host_iterator::marker(&receiver).is_some()
+                || stream_pipeline::stream_iterator::is_handle(&receiver)
+            {
                 return self
                     .call_virtual(
                         jdk_call::Site::Interface,
@@ -38168,8 +38170,27 @@ impl<H: Host> Runtime<'_, H> {
             if matches!(array, Value::Ref(None)) {
                 return Ok(None);
             }
-            let values = self.array(array)?.into_owned();
+            let mut values = self.array(array)?.into_owned();
+            if let [_, from, to] = args {
+                // `Arrays.stream(array, from, to)`: the slice. One outside
+                // the array throws an `ArrayIndexOutOfBoundsException` this
+                // model does not word, so it is counted.
+                let (Value::Int(from), Value::Int(to)) = (from, to) else {
+                    return self.host.unknown_operand_call(r).map(Some);
+                };
+                if *from < 0 || from > to || *to as usize > values.len() {
+                    return self.host.unknown_operand_call(r).map(Some);
+                }
+                values = values[*from as usize..*to as usize].to_vec();
+            }
+            let from = match args {
+                [_, Value::Int(from), _] => *from as usize,
+                _ => 0,
+            };
             let stream = self.new_stream(class, method, values);
+            // The JDK's `ArraySpliterator` keeps the array and reads it as it
+            // traverses (`stream_pipeline.rs`).
+            self.mark_array_source(&stream, array, from);
             self.mark_sized(&stream);
             return Ok(Some(stream));
         }
@@ -38177,15 +38198,26 @@ impl<H: Host> Runtime<'_, H> {
             && ((r.name == "of" && r.descriptor.contains("Ljava/util/stream/Stream;"))
                 || (r.name == "empty" && r.descriptor == "()Ljava/util/stream/Stream;"))
         {
+            let mut array_source = None;
             let values = if r.name == "empty" {
                 Vec::new()
-            } else if args.len() == 1 && self.array(&args[0]).is_ok() {
-                // `Stream.of(T...)` arrives as the varargs array.
+            } else if args.len() == 1 && r.descriptor.starts_with("([Ljava/lang/Object;)") {
+                // `Stream.of(T...)` arrives as the varargs array; `of(T)`
+                // (descriptor `(Ljava/lang/Object;)`) keeps an array it is
+                // given as its one element. A null varargs array is
+                // `Arrays.stream(null)`'s NullPointerException, not modelled.
+                if args[0] == Value::Ref(None) {
+                    return self.host.unknown_operand_call(r).map(Some);
+                }
+                array_source = Some(args[0].clone());
                 self.array(&args[0])?.into_owned()
             } else {
                 args.to_vec()
             };
             let stream = self.new_stream(class, method, values);
+            if let Some(array) = &array_source {
+                self.mark_array_source(&stream, array, 0);
+            }
             self.mark_sized(&stream);
             return Ok(Some(stream));
         }
