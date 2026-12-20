@@ -1963,6 +1963,18 @@ impl<H: Host> Host for GameHookHost<'_, H> {
         self.inner.service_providers(service)
     }
 
+    fn initial_line_separator(&self) -> Option<&str> {
+        self.inner.initial_line_separator()
+    }
+
+    fn initial_file_separator(&self) -> Option<&str> {
+        self.inner.initial_file_separator()
+    }
+
+    fn sandbox_paths(&self) -> bool {
+        self.inner.sandbox_paths()
+    }
+
     fn resource_stream_text(&mut self, marker: &str) -> Option<String> {
         self.inner.resource_stream_text(marker)
     }

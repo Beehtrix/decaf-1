@@ -19,6 +19,67 @@ impl<H: Host> Runtime<'_, H> {
         class: &str,
         method: &str,
     ) -> Result<Option<Value>, NativeError> {
+        // Gate default filesystem operations before the attribute, copy,
+        // move and writer models, including calls through method references.
+        let file_arg = r.descriptor.starts_with("(Ljava/io/File;");
+        let filename = file_arg || r.descriptor.starts_with("(Ljava/lang/String;");
+        // These overloads open a file, unlike PrintStream(OutputStream)
+        // and Formatter(Appendable). They have no sandbox implementation.
+        if r.name == "<init>"
+            && filename
+            && matches!(
+                r.owner.as_str(),
+                "java/io/RandomAccessFile" | "java/io/PrintStream" | "java/util/Formatter"
+            )
+        {
+            return self.host.unknown_operand_call(r).map(Some);
+        }
+        if !self.host.sandbox_paths()
+            && match r.owner.as_str() {
+                "java/nio/file/Files" => true,
+                "java/io/File" => matches!(
+                    r.name.as_str(),
+                    "exists"
+                        | "isFile"
+                        | "isDirectory"
+                        | "length"
+                        | "createNewFile"
+                        | "delete"
+                        | "mkdir"
+                        | "mkdirs"
+                ),
+                "java/io/FileInputStream"
+                | "java/io/FileOutputStream"
+                | "java/io/FileReader"
+                | "java/io/FileWriter" => r.name == "<init>",
+                "java/io/PrintWriter" => r.name == "<init>" && filename,
+                "java/util/Scanner" => {
+                    r.name == "<init>"
+                        && (file_arg || r.descriptor.starts_with("(Ljava/nio/file/Path;"))
+                }
+                _ => false,
+            }
+        {
+            return self.host.unknown_operand_call(r).map(Some);
+        }
+        // A zip entry and a default-filesystem path can have identical
+        // text. Never let the latter's operations consume the former.
+        if r.owner == "java/nio/file/Files" && args.iter().any(host_path::is_zip_entry) {
+            return match r.name.as_str() {
+                "exists" | "isRegularFile" => Ok(Some(Value::Int(1))),
+                "notExists" | "isDirectory" => Ok(Some(Value::Int(0))),
+                _ => self.host.unknown_operand_call(r).map(Some),
+            };
+        }
+        if r.owner == "java/nio/file/Path"
+            && (receiver.is_some_and(host_path::is_zip_entry)
+                || args.iter().any(host_path::is_zip_entry))
+        {
+            return match r.name.as_str() {
+                "isAbsolute" => Ok(Some(Value::Int(1))),
+                _ => self.host.unknown_operand_call(r).map(Some),
+            };
+        }
         // `Class.forName` / `ClassLoader.loadClass` of a class real Fabric refuses to load,
         // from a method reference or handle as from a direct call (`mixin_class_loading.rs`).
         if let Some(counted) = self.count_refused_reflective_load(r, receiver, args)? {
@@ -73,11 +134,12 @@ impl<H: Host> Runtime<'_, H> {
         if let Some(value) = night_config::invoke(r, args) {
             return Ok(Some(value));
         }
-        // Netty's platform probe. The host reports `os.name=Linux`, so the
-        // three predicates are that platform's answers (the same ones
-        // `System.getProperty("os.name")` implies).
-        if let Some(value) = netty_platform_static(r) {
-            return Ok(Some(value));
+        // Netty caches launch-dependent OS predicates.
+        if r.owner == "io/netty/util/internal/PlatformDependent"
+            && r.descriptor == "()Z"
+            && matches!(r.name.as_str(), "isLinux" | "isOsx" | "isWindows")
+        {
+            return self.host.unknown_operand_call(r).map(Some);
         }
         // Commons IO text files behind the host's virtual file table.
         if let Some(value) = self.invoke_commons_io(r, args)? {
@@ -2465,25 +2527,6 @@ impl<H: Host> Runtime<'_, H> {
     }
 }
 
-/// The text of the jar resource the host's virtual filesystem answers for
-/// `path` (`Files.exists` checks the same table), opened the way
-/// `ClassLoader.getResourceAsStream` opens it; `None` when there is none.
-pub(super) fn resource_text<H: Host + ?Sized>(host: &mut H, path: &str) -> Option<String> {
-    let name = path.trim_start_matches('/');
-    let stream = host
-        .invoke_instance(
-            &MethodRef {
-                owner: "java/lang/ClassLoader".into(),
-                name: "getResourceAsStream".into(),
-                descriptor: "(Ljava/lang/String;)Ljava/io/InputStream;".into(),
-            },
-            &Value::Ref(Some("classloader/bootstrap".into())),
-            &[Value::Ref(Some(name.to_owned()))],
-        )
-        .ok()?;
-    host.resource_stream_text(expect_ref(&stream)?)
-}
-
 /// Whether `Class.forName` finds `internal` in the JDK the game runs on.
 ///
 /// Feature probes load a JDK class by name and branch on the
@@ -2655,17 +2698,3 @@ fn stack_trace_element(class: &str, method: &str) -> Value {
 /// Where `ModContainer.getRootPaths()` puts each mod's root in the virtual
 /// filesystem.
 pub(super) const MOD_ROOT_PREFIX: &str = "/horizon/mods/";
-
-/// Netty's OS predicates, answered for the platform the host reports
-/// (`os.name=Linux`). `PlatformDependent` caches these statics on the JVM, so
-/// one answer per name is all a caller can observe.
-fn netty_platform_static(r: &MethodRef) -> Option<Value> {
-    if r.owner != "io/netty/util/internal/PlatformDependent" {
-        return None;
-    }
-    match (r.name.as_str(), r.descriptor.as_str()) {
-        ("isOsx", "()Z") | ("isWindows", "()Z") => Some(Value::Int(0)),
-        ("isLinux", "()Z") => Some(Value::Int(1)),
-        _ => None,
-    }
-}

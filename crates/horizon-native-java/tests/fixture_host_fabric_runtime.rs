@@ -94,9 +94,11 @@ fn run_with_output(test: &str, method: &str) -> (String, Vec<(String, usize)>, S
         .map(|(name, text)| (name.as_str(), text.as_str()))
         .collect::<Vec<_>>();
     let fixture = javac_fixture::Fixture::build(test, &sources);
-    let mut host = fixture
-        .jar
-        .seed_host(StdHost::new().with_environment_type("SERVER"));
+    let mut host = fixture.jar.seed_host(
+        StdHost::new()
+            .with_declared_launch()
+            .with_environment_type("SERVER"),
+    );
     fixture
         .jar
         .execute("demo.Probe", None, "main", &mut host)
@@ -167,6 +169,7 @@ fn each_mod_container_keeps_its_own_collections() {
     for (method, expected) in CONTAINERS_ORACLE {
         let mut host = fixture.jar.seed_host(
             StdHost::new()
+                .with_sandbox_paths()
                 .with_environment_type("SERVER")
                 .with_mod("moda", "1.0")
                 .with_mod("modb", "1.0"),
@@ -212,6 +215,7 @@ fn metadata_collections_reject_mutation() {
     let fixture = javac_fixture::Fixture::build("metadata-mutators", &sources);
     let mut host = fixture.jar.seed_host(
         StdHost::new()
+            .with_sandbox_paths()
             .with_environment_type("SERVER")
             .with_mod("moda", "1.0")
             .with_mod("modb", "1.0"),
@@ -250,6 +254,7 @@ fn unmodifiable_collection_keeps_object_equality_and_delegates_text() {
     let fixture = javac_fixture::Fixture::build("metadata-wrapper", &sources);
     let mut host = fixture.jar.seed_host(
         StdHost::new()
+            .with_sandbox_paths()
             .with_environment_type("SERVER")
             .with_mod("moda", "1.0")
             .with_mod("modb", "1.0"),
@@ -324,9 +329,11 @@ fn a_jar_origin_paths_are_the_cached_singleton_list() {
         &sources,
         r#"{"id":"probe-fixture","version":"1.0","schemaVersion":1}"#,
     );
-    let mut host = fixture
-        .jar
-        .seed_host(StdHost::new().with_environment_type("SERVER"));
+    let mut host = fixture.jar.seed_host(
+        StdHost::new()
+            .with_sandbox_paths()
+            .with_environment_type("SERVER"),
+    );
     let result = fixture.jar.invoke_method_with_args(
         "demo/Containers",
         "originPaths",
@@ -491,9 +498,11 @@ fn constructor_failures_keep_the_loader_exception_chain() {
         &sources,
         r#"{"id":"probe-fixture","version":"1.0","entrypoints":{"main":["demo.Throwing","demo.Good"]}}"#,
     );
-    let mut host = fixture
-        .jar
-        .seed_host(StdHost::new().with_environment_type("SERVER"));
+    let mut host = fixture.jar.seed_host(
+        StdHost::new()
+            .with_declared_launch()
+            .with_environment_type("SERVER"),
+    );
     assert!(
         fixture
             .jar
@@ -522,9 +531,11 @@ fn later_entrypoint_failures_are_suppressed_in_order() {
         &sources,
         r#"{"id":"probe-fixture","version":"1.0","entrypoints":{"main":["demo.Probe","demo.Probe"]}}"#,
     );
-    let mut host = fixture
-        .jar
-        .seed_host(StdHost::new().with_environment_type("SERVER"));
+    let mut host = fixture.jar.seed_host(
+        StdHost::new()
+            .with_declared_launch()
+            .with_environment_type("SERVER"),
+    );
     // Every declaration runs, each on an instance of its own, as an embedder runs them.
     for entry in fixture.jar.discover_entrypoints("main") {
         fixture
@@ -553,9 +564,11 @@ fn duplicate_entrypoint_rows_are_invoked_and_failures_continue() {
         &sources,
         r#"{"id":"probe-fixture","version":"1.0","entrypoints":{"main":["demo.Probe","demo.Probe"]}}"#,
     );
-    let mut host = fixture
-        .jar
-        .seed_host(StdHost::new().with_environment_type("SERVER"));
+    let mut host = fixture.jar.seed_host(
+        StdHost::new()
+            .with_declared_launch()
+            .with_environment_type("SERVER"),
+    );
     // As an embedder does (and the loader's own `invokeEntrypoints`): every declaration runs,
     // each on an instance of its own.
     for entry in fixture.jar.discover_entrypoints("main") {

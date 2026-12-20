@@ -148,7 +148,8 @@ const CASES: &[(&str, Outcome)] = &[
     ("iSameLocal", Exact(r#"truetrue12true"#)),
     // #156 P14a: a list hands its stored element back (origin kept).
     ("iThroughList", Exact("true")),
-    ("iToAbsSame", Counted),
+    // UnixPath.toAbsolutePath returns this when the path is already absolute.
+    ("iToAbsSame", Exact("true")),
     ("iTwoPaths", Counted),
     ("iTwoPathsNe", Counted),
     ("pAbsOne", Exact(r#"[/a]1554,true,a,/,1,/"#)),
@@ -307,7 +308,9 @@ fn review_cases_answer_as_java_25_or_count() {
     );
     let mut failures = Vec::new();
     for (method, outcome) in CASES {
-        let mut host = fixture.jar.seed_host(StdHost::new());
+        let mut host = fixture
+            .jar
+            .seed_host(StdHost::new().with_declared_launch().with_sandbox_paths());
         let answer = fixture.jar.invoke_method_with_args(
             "demo/R164",
             method,
