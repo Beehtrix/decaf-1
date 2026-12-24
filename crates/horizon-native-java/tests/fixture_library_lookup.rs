@@ -35,6 +35,8 @@ public class Probe {
         }
     }
 
+    public interface Child extends Library {}
+
     public static class LibraryClass {
         public LibraryClass() {}
     }
@@ -69,7 +71,7 @@ public class Probe {
         try {
             MethodHandles.publicLookup()
                 .findConstructor(LibraryClass.class, MethodType.methodType(LibraryClass.class));
-            return "found";
+            return "counted";
         } catch (NoSuchMethodException missing) {
             return "no-such-method";
         }
@@ -82,14 +84,14 @@ public class Probe {
                 .findStatic(Library.class, "<clinit>", MethodType.methodType(void.class));
             out += "s-found";
         } catch (NoSuchMethodException missing) {
-            out += "s-no-such-method";
+            out += missing.getMessage();
         }
         try {
             MethodHandles.publicLookup()
                 .findVirtual(Library.class, "<init>", MethodType.methodType(void.class));
             out += "|v-found";
         } catch (NoSuchMethodException missing) {
-            out += "|v-no-such-method";
+            out += "|" + missing.getMessage();
         }
         return out;
     }
@@ -100,6 +102,68 @@ public class Probe {
                 .findVirtual(Probe.class, "missing", MethodType.methodType(void.class));
             return "found";
         } catch (NoSuchMethodException missing) {
+            return missing.getMessage();
+        }
+    }
+
+    public static String nullLookupTypes() throws Throwable {
+        String out = "";
+        try {
+            MethodHandles.publicLookup().findStatic(Library.class, "<init>", null);
+            out += "s-found";
+        } catch (NullPointerException expected) {
+            out += "s-npe";
+        } catch (NoSuchMethodException missing) {
+            out += "s-no-such-method";
+        }
+        try {
+            MethodHandles.publicLookup().findConstructor(int.class, null);
+            out += "|c-found";
+        } catch (NullPointerException expected) {
+            out += "|c-npe";
+        } catch (NoSuchMethodException missing) {
+            out += "|c-no-such-method";
+        }
+        try {
+            MethodHandles.publicLookup().findVirtual(Probe.class, "missing", null);
+            out += "|v-found";
+        } catch (NullPointerException expected) {
+            out += "|v-npe";
+        } catch (NoSuchMethodException missing) {
+            out += "|v-no-such-method";
+        }
+        return out;
+    }
+
+    public static String arrayAccessLookups() throws Throwable {
+        String out = "";
+        try {
+            MethodHandles.publicLookup()
+                .findVirtual(String[].class, "finalize", MethodType.methodType(void.class));
+            out += "finalize-counted";
+        } catch (NoSuchMethodException missing) {
+            out += "finalize-no-such-method";
+        } catch (IllegalAccessException denied) {
+            out += "finalize-illegal-access";
+        }
+        try {
+            MethodHandles.publicLookup()
+                .findVirtual(int[].class, "wait0", MethodType.methodType(void.class, long.class));
+            out += "|wait0-counted";
+        } catch (NoSuchMethodException missing) {
+            out += "|wait0-no-such-method";
+        } catch (IllegalAccessException denied) {
+            out += "|wait0-illegal-access";
+        }
+        return out;
+    }
+
+    public static String inheritedInterfaceLookup() throws Throwable {
+        try {
+            MethodHandles.publicLookup()
+                .findVirtual(Child.class, "iterator", MethodType.methodType(Object.class));
+            return "counted";
+        } catch (NoSuchMethodException missing) {
             return "no-such-method";
         }
     }
@@ -109,28 +173,28 @@ public class Probe {
         try {
             MethodHandles.publicLookup()
                 .findVirtual(String[].class, "iterator", MethodType.methodType(java.util.Iterator.class));
-            out += "iterator-found";
+            out += "iterator-counted";
         } catch (NoSuchMethodException missing) {
             out += "iterator-no-such-method";
         }
         try {
             MethodHandles.publicLookup()
                 .findVirtual(String[].class, "toString", MethodType.methodType(String.class));
-            out += "|toString-not-miss";
+            out += "|toString-counted";
         } catch (NoSuchMethodException missing) {
             out += "|toString-no-such-method";
         }
         try {
             MethodHandles.publicLookup()
                 .findVirtual(String[].class, "clone", MethodType.methodType(Object.class));
-            out += "|clone-not-miss";
+            out += "|clone-counted";
         } catch (NoSuchMethodException missing) {
             out += "|clone-no-such-method";
         }
         try {
             MethodHandles.publicLookup()
                 .findVirtual(String[].class, "clone", MethodType.methodType(String[].class));
-            out += "|cloneArray-found";
+            out += "|cloneArray-counted";
         } catch (NoSuchMethodException missing) {
             out += "|cloneArray-no-such-method";
         }
@@ -142,35 +206,35 @@ public class Probe {
         try {
             MethodHandles.publicLookup()
                 .findConstructor(int.class, MethodType.methodType(void.class));
-            out += "c-found";
+            out += "c-counted";
         } catch (NoSuchMethodException missing) {
             out += "c-no-such-method";
         }
         try {
             MethodHandles.publicLookup()
                 .findConstructor(String[].class, MethodType.methodType(void.class));
-            out += "|ac-found";
+            out += "|ac-counted";
         } catch (NoSuchMethodException missing) {
             out += "|ac-no-such-method";
         }
         try {
             MethodHandles.publicLookup()
                 .findStatic(int.class, "missing", MethodType.methodType(void.class));
-            out += "|s-found";
+            out += "|s-counted";
         } catch (NoSuchMethodException missing) {
             out += "|s-no-such-method";
         }
         try {
             MethodHandles.publicLookup()
                 .findVirtual(int.class, "missing", MethodType.methodType(void.class));
-            out += "|v-found";
+            out += "|v-counted";
         } catch (NoSuchMethodException missing) {
             out += "|v-no-such-method";
         }
         try {
             MethodHandles.publicLookup()
                 .findStatic(String[].class, "valueOf", MethodType.methodType(String.class, String.class));
-            out += "|as-found";
+            out += "|as-counted";
         } catch (NoSuchMethodException missing) {
             out += "|as-no-such-method";
         }
@@ -249,10 +313,11 @@ impl Fixture {
         )
         .unwrap();
         for class in files_under(&classes.join("demo")) {
-            // Only Probe.class goes into the jar: the nested Library and
-            // LibraryClass class files stay out, so the runtime holds no
-            // method table for them.
-            if class.file_name().unwrap().to_str().unwrap().contains('$') {
+            // Only Probe.class and the nested Child interface go into the jar:
+            // the Library and LibraryClass class files stay out, so the runtime
+            // holds no method table for them.
+            let name = class.file_name().unwrap().to_str().unwrap();
+            if name.ends_with("$Library.class") || name.ends_with("$LibraryClass.class") {
                 continue;
             }
             let entry = class
@@ -299,47 +364,74 @@ fn unheld_library_lookups_are_counted_instead_of_no_such_method() {
 }
 
 #[test]
-fn reserved_lookup_names_throw_no_such_method_without_counting() {
+fn reserved_lookup_names_match_java_messages_without_counting() {
     let fixture = Fixture::build("reserved");
     let (text, counted) = fixture.text_and_count("reservedLookupNames");
-    assert_eq!(text, "s-no-such-method|v-no-such-method");
-    assert_eq!(counted, 0);
-}
-
-#[test]
-fn a_miss_on_a_held_class_still_throws_no_such_method() {
-    let fixture = Fixture::build("held");
-    let (text, counted) = fixture.text_and_count("heldClassMiss");
-    assert_eq!(text, "no-such-method");
-    assert_eq!(counted, 0);
-}
-
-#[test]
-fn non_void_constructor_descriptor_is_a_definite_miss() {
-    let fixture = Fixture::build("non-void-ctor");
-    let (text, counted) = fixture.text_and_count("nonVoidConstructorLookup");
-    assert_eq!(text, "no-such-method");
-    assert_eq!(counted, 0);
-}
-
-#[test]
-fn primitive_and_array_lookups_throw_no_such_method_without_counting() {
-    let fixture = Fixture::build("primitive-array");
-    let (text, counted) = fixture.text_and_count("primitiveAndArrayLookups");
     assert_eq!(
         text,
-        "c-no-such-method|ac-no-such-method|s-no-such-method|v-no-such-method|as-no-such-method"
+        "illegal method name: <clinit>|illegal method name: <init>"
     );
     assert_eq!(counted, 0);
 }
 
 #[test]
-fn array_virtual_lookup_misses_are_definite_but_inherited_methods_remain_valid() {
+fn a_miss_on_a_held_class_matches_java_message_without_counting() {
+    let fixture = Fixture::build("held");
+    let (text, counted) = fixture.text_and_count("heldClassMiss");
+    assert_eq!(
+        text,
+        "no such method: demo.Probe.missing()void/invokeVirtual"
+    );
+    assert_eq!(counted, 0);
+}
+
+#[test]
+fn non_void_constructor_lookup_is_counted() {
+    let fixture = Fixture::build("non-void-ctor");
+    let (text, counted) = fixture.text_and_count("nonVoidConstructorLookup");
+    assert_eq!(text, "counted");
+    assert_eq!(counted, 1);
+}
+
+#[test]
+fn primitive_and_array_lookups_are_counted() {
+    let fixture = Fixture::build("primitive-array");
+    let (text, counted) = fixture.text_and_count("primitiveAndArrayLookups");
+    assert_eq!(text, "c-counted|ac-counted|s-counted|v-counted|as-counted");
+    assert_eq!(counted, 5);
+}
+
+#[test]
+fn array_virtual_lookups_are_counted() {
     let fixture = Fixture::build("array-virtual");
     let (text, counted) = fixture.text_and_count("arrayVirtualLookups");
     assert_eq!(
         text,
-        "iterator-no-such-method|toString-not-miss|clone-not-miss|cloneArray-no-such-method"
+        "iterator-counted|toString-counted|clone-counted|cloneArray-counted"
     );
+    assert_eq!(counted, 4);
+}
+
+#[test]
+fn null_method_types_throw_null_pointer_without_counting() {
+    let fixture = Fixture::build("null-type");
+    let (text, counted) = fixture.text_and_count("nullLookupTypes");
+    assert_eq!(text, "s-npe|c-npe|v-npe");
+    assert_eq!(counted, 0);
+}
+
+#[test]
+fn array_access_lookups_are_counted() {
+    let fixture = Fixture::build("array-access");
+    let (text, counted) = fixture.text_and_count("arrayAccessLookups");
+    assert_eq!(text, "finalize-counted|wait0-counted");
     assert_eq!(counted, 2);
+}
+
+#[test]
+fn inherited_member_lookup_through_unheld_supertype_is_counted() {
+    let fixture = Fixture::build("inherited");
+    let (text, counted) = fixture.text_and_count("inheritedInterfaceLookup");
+    assert_eq!(text, "counted");
+    assert_eq!(counted, 1);
 }
