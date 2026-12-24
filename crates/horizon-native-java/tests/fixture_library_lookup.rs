@@ -198,6 +198,17 @@ public class Probe {
         }
     }
 
+    public static String constructorMissOnArrayWithNullType() throws Throwable {
+        try {
+            MethodHandles.publicLookup().findConstructor(String[].class, null);
+            return "found";
+        } catch (NoSuchMethodException missing) {
+            return missing.getMessage();
+        } catch (Throwable other) {
+            return other.getClass().getName() + ": " + other.getMessage();
+        }
+    }
+
     public static String arrayVirtualLookups() throws Throwable {
         String out = "";
         try {
@@ -427,8 +438,11 @@ fn non_void_constructor_lookup_is_counted() {
 fn primitive_and_array_lookups_are_counted() {
     let fixture = Fixture::build("primitive-array");
     let (text, counted) = fixture.text_and_count("primitiveAndArrayLookups");
-    assert_eq!(text, "c-counted|ac-counted|s-counted|v-counted|as-counted");
-    assert_eq!(counted, 5);
+    assert_eq!(
+        text,
+        "c-counted|ac-no-such-method|s-counted|v-counted|as-counted"
+    );
+    assert_eq!(counted, 4);
 }
 
 #[test]
@@ -496,5 +510,13 @@ fn constructor_miss_on_held_interface_is_definite() {
         text,
         "no such constructor: demo.Probe$Child.<init>()void/newInvokeSpecial"
     );
+    assert_eq!(counted, 0);
+}
+
+#[test]
+fn array_constructor_miss_precedes_null_method_type() {
+    let fixture = Fixture::build("constructor-array");
+    let (text, counted) = fixture.text_and_count("constructorMissOnArrayWithNullType");
+    assert_eq!(text, "no constructor for array class: [Ljava.lang.String;");
     assert_eq!(counted, 0);
 }

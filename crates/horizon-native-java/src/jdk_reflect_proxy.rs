@@ -642,6 +642,19 @@ impl<H: Host> Runtime<'_, H> {
                 else {
                     return Err(npe(None));
                 };
+                // Java 25 rejects an array owner before inspecting the
+                // method type, so `findConstructor(String[].class, null)` is a
+                // NoSuchMethodException rather than a NullPointerException.
+                if class.starts_with('[') {
+                    return Err(NativeError::UncaughtException {
+                        class: "java/lang/NoSuchMethodException".into(),
+                        message: Some(format!(
+                            "no constructor for array class: {}",
+                            class.replace('/', ".")
+                        )),
+                        frame: None,
+                    });
+                }
                 // A null constructor type is a NullPointerException before any
                 // class or name check.
                 if matches!(args.get(1), Some(Value::Ref(None))) {
