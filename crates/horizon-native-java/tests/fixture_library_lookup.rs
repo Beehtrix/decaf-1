@@ -168,6 +168,36 @@ public class Probe {
         }
     }
 
+    public static String inheritedInterfaceStaticLookup() throws Throwable {
+        try {
+            MethodHandles.publicLookup()
+                .findStatic(Child.class, "missing", MethodType.methodType(void.class));
+            return "found";
+        } catch (NoSuchMethodException missing) {
+            return missing.getMessage();
+        }
+    }
+
+    public static String hostInterfaceMiss() throws Throwable {
+        try {
+            MethodHandles.publicLookup()
+                .findVirtual(Runnable.class, "missing", MethodType.methodType(void.class));
+            return "found";
+        } catch (NoSuchMethodException missing) {
+            return missing.getMessage();
+        }
+    }
+
+    public static String constructorMissOnHeldInterface() throws Throwable {
+        try {
+            MethodHandles.publicLookup()
+                .findConstructor(Child.class, MethodType.methodType(void.class));
+            return "found";
+        } catch (NoSuchMethodException missing) {
+            return missing.getMessage();
+        }
+    }
+
     public static String arrayVirtualLookups() throws Throwable {
         String out = "";
         try {
@@ -434,4 +464,37 @@ fn inherited_member_lookup_through_unheld_supertype_is_counted() {
     let (text, counted) = fixture.text_and_count("inheritedInterfaceLookup");
     assert_eq!(text, "counted");
     assert_eq!(counted, 1);
+}
+
+#[test]
+fn static_miss_on_held_interface_ignores_unheld_superinterfaces() {
+    let fixture = Fixture::build("inherited-static");
+    let (text, counted) = fixture.text_and_count("inheritedInterfaceStaticLookup");
+    assert_eq!(
+        text,
+        "no such method: demo.Probe$Child.missing()void/invokeStatic"
+    );
+    assert_eq!(counted, 0);
+}
+
+#[test]
+fn host_interface_virtual_miss_uses_invoke_interface() {
+    let fixture = Fixture::build("host-interface");
+    let (text, counted) = fixture.text_and_count("hostInterfaceMiss");
+    assert_eq!(
+        text,
+        "no such method: java.lang.Runnable.missing()void/invokeInterface"
+    );
+    assert_eq!(counted, 0);
+}
+
+#[test]
+fn constructor_miss_on_held_interface_is_definite() {
+    let fixture = Fixture::build("constructor-interface");
+    let (text, counted) = fixture.text_and_count("constructorMissOnHeldInterface");
+    assert_eq!(
+        text,
+        "no such constructor: demo.Probe$Child.<init>()void/newInvokeSpecial"
+    );
+    assert_eq!(counted, 0);
 }

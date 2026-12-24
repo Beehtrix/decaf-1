@@ -79,6 +79,20 @@ fn illegal_lookup_name(name: &str) -> NativeError {
     }
 }
 
+/// The invocation kind Java's `NoSuchMethodException` names: static lookups
+/// use `invokeStatic`; virtual lookups use `invokeInterface` only when the
+/// owner is known to be an interface.
+fn lookup_kind(wanted_static: bool, interface: Option<bool>) -> Option<&'static str> {
+    if wanted_static {
+        return Some("Static");
+    }
+    match interface {
+        Some(true) => Some("Interface"),
+        Some(false) => Some("Virtual"),
+        None => None,
+    }
+}
+
 /// The Java 25 `NoSuchMethodException` message for a definite lookup miss,
 /// including the method type and invocation kind. `None` when the message
 /// cannot be produced exactly (for example a nested jar class whose simple
@@ -116,13 +130,17 @@ fn no_such_constructor(class: &str, descriptor: &str) -> Option<NativeError> {
 
 impl<H: Host> Runtime<'_, H> {
     /// Whether a lookup that misses on this held class would continue into a
-    /// supertype the model does not hold (so the miss is not certain).
-    fn has_unheld_supertype(&self, file: &crate::runtime::ClassFile) -> bool {
+    /// supertype the model does not hold (so the miss is not certain). Static
+    /// methods are not inherited from superinterfaces, so `interfaces` is
+    /// false there.
+    fn has_unheld_supertype(&self, file: &crate::runtime::ClassFile, interfaces: bool) -> bool {
         let mut pending: Vec<String> = Vec::new();
         if !file.super_name.is_empty() {
             pending.push(file.super_name.clone());
         }
-        pending.extend(file.interfaces().iter().cloned());
+        if interfaces {
+            pending.extend(file.interfaces().iter().cloned());
+        }
         let mut seen = std::collections::HashSet::new();
         while let Some(name) = pending.pop() {
             if !seen.insert(name.clone()) {
@@ -132,7 +150,9 @@ impl<H: Host> Runtime<'_, H> {
                 if !parent.super_name.is_empty() {
                     pending.push(parent.super_name.clone());
                 }
-                pending.extend(parent.interfaces().iter().cloned());
+                if interfaces {
+                    pending.extend(parent.interfaces().iter().cloned());
+                }
             } else if !self.host.models_class(&name) {
                 return true;
             }
@@ -563,7 +583,6 @@ impl<H: Host> Runtime<'_, H> {
                     return self.host.unknown_operand_call(r).map(Some);
                 };
                 let wanted_static = r.name == "findStatic";
-                let kind = if wanted_static { "Static" } else { "Virtual" };
                 let Some(file) = self.class(&class) else {
                     if !self.host.models_class(&class) {
                         // A library type (including primitives and arrays)
@@ -571,10 +590,15 @@ impl<H: Host> Runtime<'_, H> {
                         // the lookup rather than guess Java's answer.
                         return self.host.unknown_operand_call(r).map(Some);
                     }
+                    let Some(kind) = lookup_kind(wanted_static, crate::runtime::host_class::table_is_interface(&class)) else {
+                        return self.host.unknown_operand_call(r).map(Some);
+                    };
                     return no_such_lookup_method(&class, &name, &descriptor, kind)
                         .map(Err)
                         .unwrap_or_else(|| self.host.unknown_operand_call(r).map(Some));
                 };
+                let interface = crate::runtime::jdk_model::class_access_flags(file)
+                    .map(|flags| flags & 0x0200 != 0);
                 let found = file
                     .methods
                     .iter()
@@ -591,12 +615,17 @@ impl<H: Host> Runtime<'_, H> {
                         &name,
                         &descriptor,
                     )),
-                    None if self.has_unheld_supertype(file) => {
+                    None if self.has_unheld_supertype(file, !wanted_static) => {
                         self.host.unknown_operand_call(r).map(Some)
                     }
-                    None => no_such_lookup_method(&class, &name, &descriptor, kind)
-                        .map(Err)
-                        .unwrap_or_else(|| self.host.unknown_operand_call(r).map(Some)),
+                    None => {
+                        let Some(kind) = lookup_kind(wanted_static, interface) else {
+                            return self.host.unknown_operand_call(r).map(Some);
+                        };
+                        no_such_lookup_method(&class, &name, &descriptor, kind)
+                            .map(Err)
+                            .unwrap_or_else(|| self.host.unknown_operand_call(r).map(Some))
+                    }
                 }
             }
             (
@@ -641,9 +670,6 @@ impl<H: Host> Runtime<'_, H> {
                         "<init>",
                         &descriptor,
                     ));
-                }
-                if self.has_unheld_supertype(file) {
-                    return self.host.unknown_operand_call(r).map(Some);
                 }
                 no_such_constructor(&class, &descriptor)
                     .map(Err)
