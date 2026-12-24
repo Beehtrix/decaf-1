@@ -1267,8 +1267,9 @@ values) without emulating arbitrary locale or formatter patterns.
 counts when there is no corresponding document. The game and probe supply the side with
 `with_environment_type` (`SERVER` on a dedicated launch). Development mode defaults to false.
 Fabric and NeoForge game, config and mods directories, direct jar origins and container roots depend on the
-launch layout and count. Only fixtures that choose `with_sandbox_paths` use the virtual
-`/horizon` layout for these answers and for resolving a relative path against the working directory.
+launch layout and count. Only fixtures that choose `with_sandbox_paths`, and probe runs given
+`--sandbox-paths`, use the virtual `/horizon` layout for these answers and for resolving a
+relative path against the working directory.
 File-opening constructors require the same opt-in. Opening a writer on a directory or below
 a missing parent counts because the failure message depends on the operating system.
 With the opt-in, `ModContainer.findPath` can answer a known file in the running jar.

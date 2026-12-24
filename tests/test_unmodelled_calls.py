@@ -343,6 +343,28 @@ class UnmodelledCallsTests(unittest.TestCase):
         self.assertNotIn("refused", report["totals"]["closure"]["wide"])
         self.assertEqual(len(report["corpora"]["wide"]["closure_regressions"]), 1)
 
+    def test_sandbox_paths_reach_the_probe_only_when_asked(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            self._jar(root, "app.jar", "app", {})
+            probe = root / "probe"
+            probe.write_text(
+                "#!/bin/sh\n"
+                "case \"$*\" in *--sandbox-paths*) n=0 ;; *) n=1 ;; esac\n"
+                "printf '{\"status\":\"ok\",\"unknown_host_call_count\":%s,\"unknown_host_calls\":[]}\\n' \"$n\"\n",
+                encoding="utf-8")
+            probe.chmod(0o755)
+            for flags, verdict in (([], "ran-hollow"), (["--sandbox-paths"], "ran-clean")):
+                output = io.StringIO()
+                with contextlib.redirect_stdout(output), contextlib.redirect_stderr(io.StringIO()):
+                    self.assertEqual(TOOL.main([
+                        "--corpus", f"wide={root}", "--probe", str(probe),
+                        "--dependency-mode", "alone", "--jobs", "1", *flags,
+                    ]), 0)
+                report = json.loads(output.getvalue())
+                self.assertEqual(report["sandbox_paths"], bool(flags))
+                self.assertEqual(report["corpora"]["wide"]["rows"][0]["verdict"], verdict)
+
     def test_closure_mode_without_the_fabric_oracle_stops_loudly(self):
         """A missing loader jar must not pass for a census where every Fabric closure row refuses."""
         with tempfile.TemporaryDirectory() as tmp:

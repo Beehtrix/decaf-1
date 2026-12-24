@@ -4,7 +4,7 @@
     unmodelled_calls.py [--corpus name=DIR]... [--probe PATH] [--json OUT]
                         [--game-version 26.3] [--limit N] [--jobs N]
                         [--dependency-mode both|alone|closure]
-                        [--game-block-classes PATH]
+                        [--game-block-classes PATH] [--sandbox-paths]
 
 Runs the probe once per jar alone and once with the jar's declared dependency
 closure (unless `--dependency-mode` selects one), resolved against the other
@@ -430,10 +430,13 @@ def row_verdict(result: dict) -> str:
 
 
 def probe_one(probe: Path, jar: Path, kind: str, deps: list[Path],
-              game_version: str, game_block_classes: Path | None) -> dict:
+              game_version: str, game_block_classes: Path | None,
+              sandbox_paths: bool = False) -> dict:
     command = [str(probe), "--json", "--game-version", game_version]
     if game_block_classes is not None:
         command += ["--game-block-classes", str(game_block_classes)]
+    if sandbox_paths:
+        command.append("--sandbox-paths")
     for dep in deps:
         command += ["--link", str(dep)]
     command += [str(jar), kind]
@@ -568,6 +571,9 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--game-block-classes", type=Path,
                         help="exact vanilla block closure JSON generated from the player's 26.3 install "
                              "(default: discover it in prepared resources)")
+    parser.add_argument("--sandbox-paths", action="store_true",
+                        help="give every run the probe's virtual /horizon game, config and mods "
+                             "directories (default: those calls are counted, as no launch gave them)")
     parser.add_argument("--allow-missing-fabric-oracle", action="store_true",
                         help="run closure mode even without the Fabric Loader oracle; every Fabric "
                              "closure row is then refused (only for tests and partial machines)")
@@ -703,7 +709,7 @@ def main(argv: list[str] | None = None) -> int:
             else:
                 result = probe_one(
                     probe, exec_jar, kind, deps, args.game_version,
-                    game_block_classes,
+                    game_block_classes, args.sandbox_paths,
                 )
             row = result_row(jar, kind, result, deps, missing, requirements, mode, jar_role)
             if via:
@@ -714,7 +720,7 @@ def main(argv: list[str] | None = None) -> int:
                     row["via_candidates"] = via_candidates
                 if result.get("status") == "ok":
                     baseline = probe_one(probe, exec_jar, kind, baseline_deps, args.game_version,
-                                         game_block_classes)
+                                         game_block_classes, args.sandbox_paths)
                     row["baseline_unknown"] = baseline.get("unknown_host_call_count")
                     row["unknown_delta"] = (result.get("unknown_host_call_count", 0)
                                             - baseline.get("unknown_host_call_count", 0))
@@ -740,7 +746,8 @@ def main(argv: list[str] | None = None) -> int:
                         for name, rows in selected.items()}
         totals[mode], ranked[mode] = aggregate(selected)
         parked[mode] = parked_summary(selected)
-    payload = {"dependency_mode": args.dependency_mode, "totals": totals,
+    payload = {"dependency_mode": args.dependency_mode,
+               "sandbox_paths": args.sandbox_paths, "totals": totals,
                "ranked": {mode: rows[:MAX_REPORTED] for mode, rows in ranked.items()},
                "parked": parked, "corpora": report}
     print(json.dumps(payload, indent=2))
