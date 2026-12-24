@@ -390,7 +390,7 @@ impl Spec {
                 text.push_str(&digits);
                 Some(self.justify(text))
             }
-            'e' | 'f' | 'g' => {
+            'e'..='g' => {
                 let value = floating(arg)?;
                 Some(self.justify(self.print_floating(value)?))
             }
