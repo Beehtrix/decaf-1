@@ -590,15 +590,17 @@ impl<H: Host> Runtime<'_, H> {
                         // the lookup rather than guess Java's answer.
                         return self.host.unknown_operand_call(r).map(Some);
                     }
-                    let Some(kind) = lookup_kind(wanted_static, crate::runtime::host_class::table_is_interface(&class)) else {
+                    let Some(kind) =
+                        lookup_kind(wanted_static, crate::runtime::host_class::table_is_interface(&class))
+                    else {
                         return self.host.unknown_operand_call(r).map(Some);
                     };
                     return no_such_lookup_method(&class, &name, &descriptor, kind)
                         .map(Err)
                         .unwrap_or_else(|| self.host.unknown_operand_call(r).map(Some));
                 };
-                let interface = crate::runtime::jdk_model::class_access_flags(file)
-                    .map(|flags| flags & 0x0200 != 0);
+                let interface =
+                    crate::runtime::jdk_model::class_access_flags(file).map(|flags| flags & 0x0200 != 0);
                 let found = file
                     .methods
                     .iter()
