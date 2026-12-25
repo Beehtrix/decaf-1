@@ -57,6 +57,10 @@ public class Probe {
 
     static class HeldPkg {}
 
+    public static void statMethod() {}
+
+    public void virtMethod() {}
+
     public static String unheldLibraryLookups() throws Throwable {
         String out = "";
         try {
@@ -326,11 +330,160 @@ public class Probe {
         try {
             MethodHandles.publicLookup()
                 .findStatic(Child.class, "missing", MethodType.methodType(void.class));
-            return "found";
+            return "counted";
         } catch (NoSuchMethodException missing) {
             return missing.getMessage();
         }
     }
+
+    public static String superinterfaceStaticLookups() throws Throwable {
+        String out = "";
+        try {
+            MethodHandles.publicLookup()
+                .findStatic(Child.class, "iterator", MethodType.methodType(Object.class));
+            out += "iterator-counted";
+        } catch (NoSuchMethodException missing) {
+            out += "iterator-nsme";
+        } catch (IllegalAccessException denied) {
+            out += "iterator-iae";
+        }
+        try {
+            MethodHandles.publicLookup()
+                .findStatic(Child.class, "missing", MethodType.methodType(void.class));
+            out += "|missing-counted";
+        } catch (NoSuchMethodException missing) {
+            out += "|missing-nsme";
+        } catch (IllegalAccessException denied) {
+            out += "|missing-iae";
+        }
+        return out;
+    }
+
+    public static String inaccessibleNullNameLookups() throws Throwable {
+        String out = "";
+        MethodType mt = MethodType.methodType(void.class);
+        try {
+            MethodHandles.publicLookup().findStatic(HeldPkg.class, null, mt);
+            out += "s-counted";
+        } catch (NullPointerException expected) {
+            out += "s-npe";
+        } catch (NoSuchMethodException missing) {
+            out += "s-nsme";
+        } catch (IllegalAccessException denied) {
+            out += "s-iae";
+        }
+        try {
+            MethodHandles.publicLookup().findVirtual(HeldPkg.class, null, mt);
+            out += "|v-counted";
+        } catch (NullPointerException expected) {
+            out += "|v-npe";
+        } catch (NoSuchMethodException missing) {
+            out += "|v-nsme";
+        } catch (IllegalAccessException denied) {
+            out += "|v-iae";
+        }
+        try {
+            MethodHandles.lookup().in(Object.class).findStatic(Probe.class, null, mt);
+            out += "|n-counted";
+        } catch (NullPointerException expected) {
+            out += "|n-npe";
+        } catch (NoSuchMethodException missing) {
+            out += "|n-nsme";
+        } catch (IllegalAccessException denied) {
+            out += "|n-iae";
+        }
+        return out;
+    }
+
+    public static String nonPublicJdkClassLookups() throws Throwable {
+        Class<?> c = java.util.List.of("a").getClass();
+        String out = "";
+        MethodType mt = MethodType.methodType(void.class);
+        try {
+            MethodHandles.publicLookup().findStatic(c, "x", null);
+            out += "s-counted";
+        } catch (NullPointerException expected) {
+            out += "s-npe";
+        } catch (NoSuchMethodException missing) {
+            out += "s-nsme";
+        } catch (IllegalAccessException denied) {
+            out += "s-iae";
+        }
+        try {
+            MethodHandles.publicLookup().findStatic(c, "<init>", mt);
+            out += "|i-counted";
+        } catch (NullPointerException expected) {
+            out += "|i-npe";
+        } catch (NoSuchMethodException missing) {
+            out += "|i-nsme";
+        } catch (IllegalAccessException denied) {
+            out += "|i-iae";
+        }
+        try {
+            MethodHandles.publicLookup().findConstructor(c, null);
+            out += "|cn-counted";
+        } catch (NullPointerException expected) {
+            out += "|cn-npe";
+        } catch (NoSuchMethodException missing) {
+            out += "|cn-nsme";
+        } catch (IllegalAccessException denied) {
+            out += "|cn-iae";
+        }
+        try {
+            MethodHandles.publicLookup().findConstructor(c, mt);
+            out += "|c-counted";
+        } catch (NullPointerException expected) {
+            out += "|c-npe";
+        } catch (NoSuchMethodException missing) {
+            out += "|c-nsme";
+        } catch (IllegalAccessException denied) {
+            out += "|c-iae";
+        }
+        return out;
+    }
+
+    public static String kindMismatchLookups() throws Throwable {
+        String out = "";
+        try {
+            MethodHandles.publicLookup()
+                .findVirtual(Probe.class, "statMethod", MethodType.methodType(void.class));
+            out += "v-ok";
+        } catch (IllegalAccessException denied) {
+            out += denied.getMessage();
+        } catch (NoSuchMethodException missing) {
+            out += "v-nsme:" + missing.getMessage();
+        }
+        try {
+            MethodHandles.publicLookup()
+                .findStatic(Probe.class, "virtMethod", MethodType.methodType(void.class));
+            out += "|s-ok";
+        } catch (IllegalAccessException denied) {
+            out += "|" + denied.getMessage();
+        } catch (NoSuchMethodException missing) {
+            out += "|s-nsme:" + missing.getMessage();
+        }
+        try {
+            MethodHandles.publicLookup()
+                .findStatic(Audit.class, "toString", MethodType.methodType(String.class));
+            out += "|o-ok";
+        } catch (IllegalAccessException denied) {
+            out += "|" + denied.getMessage();
+        } catch (NoSuchMethodException missing) {
+            out += "|o-nsme:" + missing.getMessage();
+        }
+        try {
+            MethodHandles.publicLookup()
+                .findStatic(Audit.class, "finalize", MethodType.methodType(void.class));
+            out += "|f-ok";
+        } catch (IllegalAccessException denied) {
+            out += "|" + denied.getMessage();
+        } catch (NoSuchMethodException missing) {
+            out += "|f-nsme:" + missing.getMessage();
+        }
+        return out;
+    }
+
+    public static Object publicLookupHandle() { return MethodHandles.publicLookup(); }
 
     public static String hostInterfaceMiss() throws Throwable {
         try {
@@ -635,14 +788,124 @@ fn inherited_member_lookup_through_unheld_supertype_is_counted() {
 }
 
 #[test]
-fn static_miss_on_held_interface_ignores_unheld_superinterfaces() {
+fn static_miss_on_held_interface_counts_unheld_superinterfaces() {
     let fixture = Fixture::build("inherited-static");
     let (text, counted) = fixture.text_and_count("inheritedInterfaceStaticLookup");
+    assert_eq!(text, "counted");
+    assert_eq!(counted, 1);
+}
+
+#[test]
+fn static_superinterface_lookups_are_counted_instead_of_rejected() {
+    let fixture = Fixture::build("superinterface-static");
+    let (text, counted) = fixture.text_and_count("superinterfaceStaticLookups");
+    assert_eq!(text, "iterator-counted|missing-counted");
+    assert_eq!(counted, 2);
+}
+
+#[test]
+fn inaccessible_or_narrowed_lookups_with_null_name_are_counted_before_npe() {
+    let fixture = Fixture::build("inaccessible-null-name");
+    let (text, counted) = fixture.text_and_count("inaccessibleNullNameLookups");
+    assert_eq!(text, "s-counted|v-counted|n-counted");
+    assert_eq!(counted, 3);
+}
+
+#[test]
+fn non_public_jdk_class_lookups_are_counted_before_type_and_name_checks() {
+    let fixture = Fixture::build("non-public-jdk");
+    let (text, counted) = fixture.text_and_count("nonPublicJdkClassLookups");
+    assert_eq!(text, "s-counted|i-counted|cn-counted|c-counted");
+    assert_eq!(counted, 4);
+}
+
+#[test]
+fn kind_mismatch_and_object_methods_on_static_throw_illegal_access() {
+    let fixture = Fixture::build("kind-mismatch");
+    let (text, counted) = fixture.text_and_count("kindMismatchLookups");
     assert_eq!(
         text,
-        "no such method: demo.Probe$Child.missing()void/invokeStatic"
+        "no such method: demo.Probe.statMethod()void/invokeVirtual|".to_owned()
+            + "no such method: demo.Probe.virtMethod()void/invokeStatic|"
+            + "no such method: demo.Probe$Audit.toString()String/invokeStatic|"
+            + "no such method: demo.Probe$Audit.finalize()void/invokeStatic"
     );
     assert_eq!(counted, 0);
+}
+
+#[test]
+fn opaque_lookup_operands_are_counted_instead_of_throwing_npe() {
+    use horizon_native_java::{HostKind, HostRef};
+    let fixture = Fixture::build("opaque");
+    let mut host = fixture.jar.seed_host(StdHost::new());
+    let opaque = Value::Host(HostRef::new(HostKind::Class, "demo/Probe"));
+    let opaque_text = Value::Ref(Some("demo/Probe".into()));
+    let class = Value::Host(HostRef::new(HostKind::Class, "demo/Probe"));
+    let name = Value::Ref(Some("missing".into()));
+    let method_type = Value::Host(HostRef::new(HostKind::MethodType, "()V"));
+    let lookup = fixture
+        .jar
+        .invoke_method_with_args(
+            "demo/Probe",
+            "publicLookupHandle",
+            "()Ljava/lang/Object;",
+            None,
+            &[],
+            &mut host,
+        )
+        .expect("publicLookupHandle");
+    let member_descriptor = "(Ljava/lang/Class;Ljava/lang/String;Ljava/lang/invoke/MethodType;)Ljava/lang/invoke/MethodHandle;";
+    let constructor_descriptor =
+        "(Ljava/lang/Class;Ljava/lang/invoke/MethodType;)Ljava/lang/invoke/MethodHandle;";
+    let cases = [
+        // A String in the Class slot: not a Class handle (counted, not NPE).
+        (
+            "findStatic",
+            member_descriptor,
+            vec![opaque_text.clone(), name.clone(), method_type.clone()],
+        ),
+        // A Class handle in the String name slot.
+        (
+            "findVirtual",
+            member_descriptor,
+            vec![class.clone(), opaque.clone(), method_type.clone()],
+        ),
+        // A String in the MethodType slot.
+        (
+            "findStatic",
+            member_descriptor,
+            vec![class.clone(), name.clone(), opaque_text.clone()],
+        ),
+        (
+            "findConstructor",
+            constructor_descriptor,
+            vec![opaque_text.clone(), method_type.clone()],
+        ),
+        (
+            "findConstructor",
+            constructor_descriptor,
+            vec![class.clone(), opaque_text.clone()],
+        ),
+    ];
+    for (method, descriptor, args) in cases {
+        let before = host.unknown_host_call_count();
+        let result = fixture
+            .jar
+            .invoke_method_with_args(
+                "java/lang/invoke/MethodHandles$Lookup",
+                method,
+                descriptor,
+                Some(lookup.clone()),
+                &args,
+                &mut host,
+            )
+            .unwrap_or_else(|error| panic!("{method} failed: {error}"));
+        assert!(
+            matches!(result, Value::Host(ref handle) if handle.kind() == HostKind::UnknownValue),
+            "{method}: {result:?}"
+        );
+        assert_eq!(host.unknown_host_call_count(), before + 1, "{method}");
+    }
 }
 
 #[test]
