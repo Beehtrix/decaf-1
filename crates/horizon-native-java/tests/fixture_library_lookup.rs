@@ -37,6 +37,8 @@ public class Probe {
 
     public interface Child extends Library {}
 
+    public interface Empty {}
+
     public static class LibraryClass {
         public LibraryClass() {}
     }
@@ -549,6 +551,47 @@ public class Probe {
         return out;
     }
 
+    public static String interfaceObjectMethodStaticLookups() throws Throwable {
+        String out = "";
+        try {
+            MethodHandles.publicLookup()
+                .findStatic(Empty.class, "clone", MethodType.methodType(Object.class));
+            out += "clone-found";
+        } catch (NoSuchMethodException missing) {
+            out += "clone-nsme";
+        } catch (IllegalAccessException denied) {
+            out += "clone-iae";
+        }
+        try {
+            MethodHandles.publicLookup()
+                .findStatic(Empty.class, "finalize", MethodType.methodType(void.class));
+            out += "|finalize-found";
+        } catch (NoSuchMethodException missing) {
+            out += "|finalize-nsme";
+        } catch (IllegalAccessException denied) {
+            out += "|finalize-iae";
+        }
+        try {
+            MethodHandles.publicLookup()
+                .findStatic(Empty.class, "wait0", MethodType.methodType(void.class, long.class));
+            out += "|wait0-found";
+        } catch (NoSuchMethodException missing) {
+            out += "|wait0-nsme";
+        } catch (IllegalAccessException denied) {
+            out += "|wait0-iae";
+        }
+        try {
+            MethodHandles.publicLookup()
+                .findStatic(Empty.class, "toString", MethodType.methodType(String.class));
+            out += "|toString-found";
+        } catch (NoSuchMethodException missing) {
+            out += "|toString-nsme";
+        } catch (IllegalAccessException denied) {
+            out += "|toString-iae";
+        }
+        return out;
+    }
+
     public static String primitiveAndArrayLookups() throws Throwable {
         String out = "";
         try {
@@ -777,6 +820,14 @@ fn array_access_lookups_are_counted() {
     let (text, counted) = fixture.text_and_count("arrayAccessLookups");
     assert_eq!(text, "finalize-counted|wait0-counted");
     assert_eq!(counted, 2);
+}
+
+#[test]
+fn interface_static_lookups_use_public_object_methods_only() {
+    let fixture = Fixture::build("interface-object");
+    let (text, counted) = fixture.text_and_count("interfaceObjectMethodStaticLookups");
+    assert_eq!(text, "clone-nsme|finalize-nsme|wait0-nsme|toString-iae");
+    assert_eq!(counted, 0);
 }
 
 #[test]

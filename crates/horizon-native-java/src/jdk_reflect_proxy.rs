@@ -805,13 +805,18 @@ impl<H: Host> Runtime<'_, H> {
                 }
                 // Java resolves the same-class member and rejects its kind
                 // with IllegalAccessException carrying the "no such method"
-                // text. `Object`'s instance methods do the same on findStatic.
+                // text. `Object`'s instance methods do the same on findStatic,
+                // but an interface owner only resolves Object's public methods:
+                // protected clone/finalize and private wait0 are a plain miss
+                // (NoSuchMethodException).
                 let object_method_on_static = wanted_static
                     && OBJECT_DECLARED_METHODS
                         .iter()
                         .any(|(object_name, object_desc)| {
                             *object_name == name && *object_desc == descriptor
-                        });
+                        })
+                    && (interface != Some(true)
+                        || !matches!(name.as_str(), "clone" | "finalize" | "wait0"));
                 if wrong_kind || object_method_on_static {
                     let Some(kind) = lookup_kind(wanted_static, interface) else {
                         return self.host.unknown_operand_call(r).map(Some);
