@@ -39,6 +39,12 @@ public class Probe {
 
     public interface Empty {}
 
+    public interface PrivateParent {
+        private void helper() {}
+    }
+
+    public interface PrivateChild extends PrivateParent {}
+
     public static class LibraryClass {
         public LibraryClass() {}
     }
@@ -649,6 +655,29 @@ public class Probe {
         return out;
     }
 
+    public static String privateInterfaceMethodLookups() throws Throwable {
+        String out = "";
+        try {
+            MethodHandles.publicLookup()
+                .findVirtual(PrivateChild.class, "helper", MethodType.methodType(void.class));
+            out += "v-found";
+        } catch (NoSuchMethodException missing) {
+            out += "v-nsme";
+        } catch (IllegalAccessException denied) {
+            out += "v-iae";
+        }
+        try {
+            MethodHandles.publicLookup()
+                .findStatic(PrivateChild.class, "helper", MethodType.methodType(void.class));
+            out += "|s-found";
+        } catch (NoSuchMethodException missing) {
+            out += "|s-nsme";
+        } catch (IllegalAccessException denied) {
+            out += "|s-iae";
+        }
+        return out;
+    }
+
     public static String primitiveAndArrayLookups() throws Throwable {
         String out = "";
         try {
@@ -900,6 +929,14 @@ fn interface_virtual_probes_reject_non_public_object_methods() {
     let fixture = Fixture::build("interface-virtual");
     let (text, counted) = fixture.text_and_count("interfaceVirtualObjectProbes");
     assert_eq!(text, "clone-nsme|finalize-nsme|wait0-nsme");
+    assert_eq!(counted, 0);
+}
+
+#[test]
+fn private_interface_methods_are_not_inherited_candidates() {
+    let fixture = Fixture::build("private-interface");
+    let (text, counted) = fixture.text_and_count("privateInterfaceMethodLookups");
+    assert_eq!(text, "v-nsme|s-nsme");
     assert_eq!(counted, 0);
 }
 

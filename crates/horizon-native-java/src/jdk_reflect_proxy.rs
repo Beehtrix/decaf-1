@@ -211,11 +211,12 @@ impl<H: Host> Runtime<'_, H> {
                     .is_some_and(|flags| flags & 0x0200 != 0);
                 // A method declared on a held supertype may be the answer; the
                 // bounded runtime cannot build that inherited handle, so count.
-                // Static interface methods are not inherited.
+                // Static and private interface methods are not inherited.
                 if parent.methods.iter().any(|method| {
                     method.name == method_name
                         && method.descriptor == descriptor
-                        && (!parent_is_interface || !method.is_static())
+                        && (!parent_is_interface
+                            || (!method.is_static() && method.access & 0x0002 == 0))
                 }) {
                     return true;
                 }
