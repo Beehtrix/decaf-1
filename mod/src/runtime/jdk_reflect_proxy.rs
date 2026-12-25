@@ -128,12 +128,37 @@ fn no_such_constructor(class: &str, descriptor: &str) -> Option<NativeError> {
     })
 }
 
+/// `java.lang.Object`'s 12 declared methods (JDK 25), as `(name, descriptor)`.
+/// A virtual miss on a held class whose lookup type is one of these can resolve
+/// on `Object`; a miss on any other name cannot.
+const OBJECT_DECLARED_METHODS: &[(&str, &str)] = &[
+    ("equals", "(Ljava/lang/Object;)Z"),
+    ("toString", "()Ljava/lang/String;"),
+    ("hashCode", "()I"),
+    ("getClass", "()Ljava/lang/Class;"),
+    ("notify", "()V"),
+    ("notifyAll", "()V"),
+    ("wait", "()V"),
+    ("wait", "(J)V"),
+    ("wait", "(JI)V"),
+    ("clone", "()Ljava/lang/Object;"),
+    ("finalize", "()V"),
+    ("wait0", "(J)V"),
+];
+
 impl<H: Host> Runtime<'_, H> {
     /// Whether a lookup that misses on this held class would continue into a
-    /// supertype the model does not hold (so the miss is not certain). Static
-    /// methods are not inherited from superinterfaces, so `interfaces` is
-    /// false there.
-    fn has_unheld_supertype(&self, file: &crate::runtime::ClassFile, interfaces: bool) -> bool {
+    /// supertype or superinterface that is not held, or declares a matching
+    /// method of its own (so the miss is not certain). Static methods are not
+    /// inherited from superinterfaces, so `interfaces` is false there.
+    fn has_unheld_supertype(
+        &self,
+        file: &crate::runtime::ClassFile,
+        wanted_static: bool,
+        method_name: &str,
+        descriptor: &str,
+    ) -> bool {
+        let interfaces = !wanted_static;
         let mut pending: Vec<String> = Vec::new();
         if !file.super_name.is_empty() {
             pending.push(file.super_name.clone());
@@ -142,22 +167,58 @@ impl<H: Host> Runtime<'_, H> {
             pending.extend(file.interfaces().iter().cloned());
         }
         let mut seen = std::collections::HashSet::new();
-        while let Some(name) = pending.pop() {
-            if !seen.insert(name.clone()) {
+        while let Some(super_name) = pending.pop() {
+            if !seen.insert(super_name.clone()) {
                 continue;
             }
-            if let Some(parent) = self.class(&name) {
+            if let Some(parent) = self.class(&super_name) {
+                // A method declared on a held supertype may be the answer; the
+                // bounded runtime cannot build that inherited handle, so count.
+                if parent
+                    .methods
+                    .iter()
+                    .any(|method| method.name == method_name && method.descriptor == descriptor)
+                {
+                    return true;
+                }
                 if !parent.super_name.is_empty() {
                     pending.push(parent.super_name.clone());
                 }
                 if interfaces {
                     pending.extend(parent.interfaces().iter().cloned());
                 }
-            } else if !self.host.models_class(&name) {
+            } else if super_name == "java/lang/Object" {
+                // Object has no static methods. For virtual lookups, only the
+                // methods Object declares can make the miss uncertain.
+                if !wanted_static
+                    && OBJECT_DECLARED_METHODS
+                        .iter()
+                        .any(|(name, desc)| *name == method_name && *desc == descriptor)
+                {
+                    return true;
+                }
+            } else {
+                // Any other supertype is not held, including host-modelled JDK
+                // and game types whose class files are not in this jar.
                 return true;
             }
         }
         false
+    }
+
+    /// Whether `Lookup` can definitely access `class`: a primitive type, a
+    /// held class with `ACC_PUBLIC`, or a class the host models (the JDK and
+    /// game surface). An unheld library class or a non-public held class is
+    /// not proven accessible, so callers count instead of guessing an error.
+    fn lookup_target_is_accessible(&self, class: &str) -> bool {
+        if crate::runtime::host_class::is_primitive(class) {
+            return true;
+        }
+        if let Some(file) = self.class(class) {
+            return crate::runtime::jdk_model::class_access_flags(file)
+                .is_some_and(|flags| flags & 0x0001 != 0);
+        }
+        self.host.models_class(class)
     }
 
     /// The proxy and method-handle calls this module answers, or `None`.
@@ -622,12 +683,23 @@ impl<H: Host> Runtime<'_, H> {
                 let (Some(class), Some(name)) = (class, name) else {
                     return Err(npe(None));
                 };
+                let class = class.replace('.', "/");
+                // JDK accessibility checks run before the method name and
+                // MethodType are validated. When the lookup modes or the
+                // target class are not proven accessible, count the lookup
+                // instead of guessing NullPointerException/NoSuchMethod.
+                if !matches!(
+                    receiver.and_then(host_invoke::lookup_mode),
+                    Some("public" | "full")
+                ) || !self.lookup_target_is_accessible(&class)
+                {
+                    return self.host.unknown_operand_call(r).map(Some);
+                }
                 // Java dereferences the MethodType before checking the name or
                 // class; a null type is a NullPointerException.
                 if matches!(args.get(2), Some(Value::Ref(None))) {
                     return Err(npe(None));
                 }
-                let class = class.replace('.', "/");
                 if name.starts_with('<') {
                     // `Lookup.checkMethodName` rejects reserved names such as
                     // `<init>` and `<clinit>` before member resolution.
@@ -676,7 +748,7 @@ impl<H: Host> Runtime<'_, H> {
                         &name,
                         &descriptor,
                     )),
-                    None if self.has_unheld_supertype(file, !wanted_static) => {
+                    None if self.has_unheld_supertype(file, wanted_static, &name, &descriptor) => {
                         self.host.unknown_operand_call(r).map(Some)
                     }
                     None => {
@@ -714,6 +786,17 @@ impl<H: Host> Runtime<'_, H> {
                         frame: None,
                     });
                 }
+                // Accessibility runs before inspecting the MethodType. Count
+                // when the lookup modes or target class are not proven
+                // accessible, instead of guessing NullPointerException or a
+                // definite constructor miss.
+                if !matches!(
+                    receiver.and_then(host_invoke::lookup_mode),
+                    Some("public" | "full")
+                ) || !self.lookup_target_is_accessible(&class)
+                {
+                    return self.host.unknown_operand_call(r).map(Some);
+                }
                 // A null constructor type is a NullPointerException before any
                 // class or name check.
                 if matches!(args.get(1), Some(Value::Ref(None))) {
@@ -728,8 +811,9 @@ impl<H: Host> Runtime<'_, H> {
                 };
                 let Some(file) = self.class(&class) else {
                     if !self.host.models_class(&class) {
-                        // A library, primitive or array type whose constructor
+                        // A primitive type or library type whose constructor
                         // table the model does not hold: count the lookup.
+                        // (Arrays already returned above.)
                         return self.host.unknown_operand_call(r).map(Some);
                     }
                     return no_such_constructor(&class, &descriptor)
