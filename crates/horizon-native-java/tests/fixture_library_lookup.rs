@@ -41,6 +41,22 @@ public class Probe {
         public LibraryClass() {}
     }
 
+    public static class Audit {}
+
+    public static class BaseHeld {
+        public void baseVirt() {}
+
+        public static void baseStat() {}
+    }
+
+    public static class SubHeld extends BaseHeld {}
+
+    public interface SubRunnable extends Runnable {}
+
+    public static class MyThread extends Thread {}
+
+    static class HeldPkg {}
+
     public static String unheldLibraryLookups() throws Throwable {
         String out = "";
         try {
@@ -81,17 +97,155 @@ public class Probe {
         String out = "";
         try {
             MethodHandles.publicLookup()
-                .findStatic(Library.class, "<clinit>", MethodType.methodType(void.class));
+                .findStatic(Probe.class, "<clinit>", MethodType.methodType(void.class));
             out += "s-found";
         } catch (NoSuchMethodException missing) {
             out += missing.getMessage();
         }
         try {
             MethodHandles.publicLookup()
-                .findVirtual(Library.class, "<init>", MethodType.methodType(void.class));
+                .findVirtual(Probe.class, "<init>", MethodType.methodType(void.class));
             out += "|v-found";
         } catch (NoSuchMethodException missing) {
             out += "|" + missing.getMessage();
+        }
+        return out;
+    }
+
+    public static String inaccessibleLookupChecks() throws Throwable {
+        String out = "";
+        try {
+            MethodHandles.publicLookup()
+                .findStatic(Library.class, "<init>", MethodType.methodType(void.class));
+            out += "s-counted";
+        } catch (NoSuchMethodException missing) {
+            out += "s-nsme";
+        } catch (IllegalAccessException denied) {
+            out += "s-iae";
+        }
+        try {
+            MethodHandles.publicLookup()
+                .findVirtual(Library.class, "<clinit>", MethodType.methodType(void.class));
+            out += "|v-counted";
+        } catch (NoSuchMethodException missing) {
+            out += "|v-nsme";
+        } catch (IllegalAccessException denied) {
+            out += "|v-iae";
+        }
+        try {
+            MethodHandles.publicLookup().findStatic(Library.class, "x", null);
+            out += "|sn-counted";
+        } catch (NullPointerException expected) {
+            out += "|sn-npe";
+        } catch (NoSuchMethodException missing) {
+            out += "|sn-nsme";
+        }
+        try {
+            MethodHandles.publicLookup().findVirtual(Library.class, "x", null);
+            out += "|vn-counted";
+        } catch (NullPointerException expected) {
+            out += "|vn-npe";
+        } catch (NoSuchMethodException missing) {
+            out += "|vn-nsme";
+        }
+        try {
+            MethodHandles.publicLookup().findConstructor(Library.class, null);
+            out += "|cn-counted";
+        } catch (NullPointerException expected) {
+            out += "|cn-npe";
+        } catch (NoSuchMethodException missing) {
+            out += "|cn-nsme";
+        }
+        try {
+            MethodHandles.publicLookup().findStatic(HeldPkg.class, "x", null);
+            out += "|hn-counted";
+        } catch (NullPointerException expected) {
+            out += "|hn-npe";
+        } catch (NoSuchMethodException missing) {
+            out += "|hn-nsme";
+        }
+        try {
+            MethodHandles.publicLookup().findConstructor(HeldPkg.class, null);
+            out += "|hc-counted";
+        } catch (NullPointerException expected) {
+            out += "|hc-npe";
+        } catch (NoSuchMethodException missing) {
+            out += "|hc-nsme";
+        }
+        try {
+            MethodHandles.lookup().in(Object.class)
+                .findStatic(Probe.class, "<init>", MethodType.methodType(void.class));
+            out += "|ns-counted";
+        } catch (NoSuchMethodException missing) {
+            out += "|ns-nsme";
+        } catch (IllegalAccessException denied) {
+            out += "|ns-iae";
+        }
+        try {
+            MethodHandles.lookup().in(Object.class)
+                .findVirtual(Probe.class, "missing", MethodType.methodType(void.class));
+            out += "|nv-counted";
+        } catch (NoSuchMethodException missing) {
+            out += "|nv-nsme";
+        } catch (IllegalAccessException denied) {
+            out += "|nv-iae";
+        }
+        try {
+            MethodHandles.lookup().in(Object.class).findConstructor(Probe.class, null);
+            out += "|nc-counted";
+        } catch (NullPointerException expected) {
+            out += "|nc-npe";
+        } catch (NoSuchMethodException missing) {
+            out += "|nc-nsme";
+        }
+        return out;
+    }
+
+    public static String supertypeLookups() throws Throwable {
+        String out = "";
+        try {
+            MethodHandles.publicLookup()
+                .findVirtual(Audit.class, "toString", MethodType.methodType(String.class));
+            out += "toString-counted";
+        } catch (NoSuchMethodException missing) {
+            out += "toString-nsme";
+        }
+        try {
+            MethodHandles.publicLookup()
+                .findVirtual(Audit.class, "finalize", MethodType.methodType(void.class));
+            out += "|finalize-counted";
+        } catch (NoSuchMethodException missing) {
+            out += "|finalize-nsme";
+        } catch (IllegalAccessException denied) {
+            out += "|finalize-iae";
+        }
+        try {
+            MethodHandles.publicLookup()
+                .findVirtual(SubRunnable.class, "run", MethodType.methodType(void.class));
+            out += "|run-counted";
+        } catch (NoSuchMethodException missing) {
+            out += "|run-nsme";
+        }
+        try {
+            MethodHandles.publicLookup()
+                .findStatic(MyThread.class, "currentThread", MethodType.methodType(Thread.class));
+            out += "|current-counted";
+        } catch (NoSuchMethodException missing) {
+            out += "|current-nsme";
+        }
+        try {
+            MethodHandles.publicLookup()
+                .findVirtual(SubHeld.class, "baseVirt", MethodType.methodType(void.class));
+            out += "|virt-counted";
+        } catch (NoSuchMethodException missing) {
+            out += "|virt-nsme";
+        }
+        try {
+            MethodHandles.publicLookup()
+                .findStatic(SubHeld.class, "baseStat", MethodType.methodType(void.class));
+            out += "|stat-counted";
+        } catch (NoSuchMethodException missing) {
+            out += "|stat-nsme";
         }
         return out;
     }
@@ -109,7 +263,7 @@ public class Probe {
     public static String nullLookupTypes() throws Throwable {
         String out = "";
         try {
-            MethodHandles.publicLookup().findStatic(Library.class, "<init>", null);
+            MethodHandles.publicLookup().findStatic(Probe.class, "missing", null);
             out += "s-found";
         } catch (NullPointerException expected) {
             out += "s-npe";
@@ -519,4 +673,26 @@ fn array_constructor_miss_precedes_null_method_type() {
     let (text, counted) = fixture.text_and_count("constructorMissOnArrayWithNullType");
     assert_eq!(text, "no constructor for array class: [Ljava.lang.String;");
     assert_eq!(counted, 0);
+}
+
+#[test]
+fn inaccessible_or_narrowed_lookups_are_counted_before_type_and_name_checks() {
+    let fixture = Fixture::build("inaccessible");
+    let (text, counted) = fixture.text_and_count("inaccessibleLookupChecks");
+    assert_eq!(
+        text,
+        "s-counted|v-counted|sn-counted|vn-counted|cn-counted|hn-counted|hc-counted|ns-counted|nv-counted|nc-counted"
+    );
+    assert_eq!(counted, 10);
+}
+
+#[test]
+fn unheld_and_held_supertype_misses_are_counted() {
+    let fixture = Fixture::build("supertype");
+    let (text, counted) = fixture.text_and_count("supertypeLookups");
+    assert_eq!(
+        text,
+        "toString-counted|finalize-counted|run-counted|current-counted|virt-counted|stat-counted"
+    );
+    assert_eq!(counted, 6);
 }
