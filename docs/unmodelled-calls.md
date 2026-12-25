@@ -35,6 +35,12 @@ request one mode. A missing or version-incompatible required provider is refused
 as `missing dependency X`; it is never treated as a host model. Nested
 `META-INF/jars/` and NeoForge Jar-in-Jar providers are included in the closure.
 
+A probe run has no launch directories, so `FabricLoader.getConfigDir`, `FMLPaths.get` and the
+like are counted, and a mod that reads its config while it initializes stops there. Pass
+`--sandbox-paths` to give every run the virtual `/horizon` layout the fixtures use and measure
+what comes after that call. The JSON report records it as `sandbox_paths`; compare only runs
+that agree on it.
+
 Fabric version ranges are decided by the real Fabric Loader 0.19.5 (`tools/FabricPredicateOracle.java`),
 so closure mode over a Fabric corpus needs that jar: pass `--fabric-loader PATH` unless it sits in a
 corpus or a default dependency directory. Without it the census stops with an error instead of

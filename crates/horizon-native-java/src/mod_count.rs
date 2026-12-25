@@ -15,7 +15,7 @@
 //!
 //! - **Always**: `clear` everywhere; `ArrayList`/`Vector` `addAll`, `sort`,
 //!   `replaceAll` and `trimToSize`; `Vector.removeElement`/`setSize`/
-//!   `removeAllElements`; `PriorityQueue`'s `removeIf`/`removeAll`/
+//!   `removeAllElements`/`remove`; `PriorityQueue`'s `removeIf`/`removeAll`/
 //!   `retainAll` (`bulkRemove` bumps first).
 //! - **When the size changed**: every other member that can insert or
 //!   remove (`add`, `remove`, `put` of a new key, `poll`, `compute`...).
@@ -320,6 +320,12 @@ fn mod_rule(class: &str, name: &str) -> Option<ModRule> {
         "clear" => ModRule::Always,
         "addAll" | "sort" | "replaceAll" | "trimToSize" if array_list => ModRule::Always,
         "removeElement" | "removeAllElements" | "setSize" if vector => ModRule::Always,
+        // `Vector.remove(Object)` is `removeElement` and `remove(int)` counts
+        // before it checks the index: both bump the counter for an absent
+        // element or an index out of range too (`ArrayList`'s do not). This
+        // rule covers a call that returns; the `remove(int)` that throws bumps
+        // in `vector_remove_out_of_range`.
+        "remove" if vector => ModRule::Always,
         "removeIf" | "removeAll" | "retainAll" if class == "java/util/PriorityQueue" => {
             ModRule::Always
         }
@@ -327,6 +333,41 @@ fn mod_rule(class: &str, name: &str) -> Option<ModRule> {
         "putFirst" | "putLast" | "addFirst" | "addLast" if linked_hash => ModRule::Uncertain,
         _ => ModRule::Resized,
     })
+}
+
+impl crate::StdHost {
+    /// `Vector.remove(int)` (`Stack` inherits it) out of range: `modCount`
+    /// moves, then past the end it throws with `Vector`'s own message. A
+    /// negative index fails in the backing array, whose length the message
+    /// names and the host does not keep: counted. `None` for an index in
+    /// range and for any other receiver, a `subList` view among them, which
+    /// checks its own size first.
+    pub(crate) fn vector_remove_out_of_range(
+        &mut self,
+        r: &MethodRef,
+        marker: &str,
+        index: i32,
+    ) -> Option<Result<Value, NativeError>> {
+        let size = self.mutable_collections.get(marker).map_or(0, Vec::len);
+        // The capacity row says which rows are a `Vector` (or a jar subclass).
+        if usize::try_from(index).is_ok_and(|index| index < size)
+            || !matches!(self.mutable_collections.capacity(marker), Some((_, true)))
+            || self.sub_list_link(marker).is_some()
+        {
+            return None;
+        }
+        let stamp = self.mod_stamp(marker).bumped(false);
+        self.store_mod_stamp(marker, stamp);
+        Some(if index < 0 {
+            self.unknown_operand_call(r)
+        } else {
+            Err(NativeError::UncaughtException {
+                class: "java/lang/ArrayIndexOutOfBoundsException".into(),
+                message: Some(format!("Array index out of range: {index}")),
+                frame: None,
+            })
+        })
+    }
 }
 
 /// The rule for a call on a `subList` view: the root's `removeRange`

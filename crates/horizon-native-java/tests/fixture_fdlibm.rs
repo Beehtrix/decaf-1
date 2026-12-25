@@ -249,15 +249,37 @@ fn strictmath_pow_nan_is_counted_on_x86_due_tier_payloads() {
     assert_eq!(host.unknown_host_call_count(), 1);
 }
 
+/// Off aarch64, `Math.pow` is answered only where its javadoc fixes the bits
+/// (`fixture_math_pow_specified`): an input it does not fix, such as a base with a
+/// fraction, stays counted.
 #[cfg(not(target_arch = "aarch64"))]
 #[test]
-fn math_fdlibm_stays_counted_off_aarch64() {
+fn math_pow_unfixed_inputs_stay_counted_off_aarch64() {
     let mut host = StdHost::new();
     let method = MethodRef {
         owner: "java/lang/Math".into(),
         name: "pow".into(),
         descriptor: "(DD)D".into(),
     };
-    let _ = host.invoke(&method, &[Value::Float(2.0), Value::Float(10.0)]);
+    let _ = host.invoke(&method, &[Value::Float(2.5), Value::Float(0.5)]);
     assert_eq!(host.unknown_host_call_count(), 1);
+}
+
+/// Two integer arguments with an exactly representable result are fixed by the javadoc,
+/// so off aarch64 `Math.pow(2.0, 10.0)` is answered (`1024.0`, as on Java 25) and not counted.
+#[cfg(not(target_arch = "aarch64"))]
+#[test]
+fn math_pow_javadoc_fixed_inputs_are_answered_off_aarch64() {
+    let mut host = StdHost::new();
+    let method = MethodRef {
+        owner: "java/lang/Math".into(),
+        name: "pow".into(),
+        descriptor: "(DD)D".into(),
+    };
+    let result = host.invoke(&method, &[Value::Float(2.0), Value::Float(10.0)]);
+    assert!(
+        matches!(result, Ok(Value::Float(v)) if v == 1024.0),
+        "{result:?}"
+    );
+    assert_eq!(host.unknown_host_call_count(), 0);
 }

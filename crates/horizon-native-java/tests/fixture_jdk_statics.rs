@@ -3,8 +3,8 @@
 //! patterns and the default filesystem's watch service.
 //!
 //! Every expected string is what `java -cp` printed for the same `demo.Probe`
-//! methods on a JVM, not what the interpreter returns: `/|:|/|:` (the host
-//! reports `os.name=Linux`, so the platform constants are that platform's),
+//! methods on a JVM, not what the interpreter returns: `/|:|/|:` (the Unix
+//! platform constants),
 //! `true|true|true|false` for the stream identities, `true|true` for the
 //! runtime, `a+b|a+b` for the pattern, and `true|true` for an empty watch
 //! poll and a key reset.
@@ -47,7 +47,7 @@ public class Probe {
     }
 
     public static String runtime() {
-        return (Runtime.getRuntime() != null) + "|" + (Runtime.getRuntime().availableProcessors() >= 1);
+        return (Runtime.getRuntime() != null) + "|" + (Runtime.getRuntime() == Runtime.getRuntime());
     }
 
     public static String pattern() {
@@ -155,7 +155,9 @@ impl Fixture {
     /// boundary unmodelled: a neutral answer here is the failure the test
     /// exists to catch, even when the returned text looks right.
     fn text(&self, method: &str) -> String {
-        let mut host = self.jar.seed_host(StdHost::new());
+        let mut host = self
+            .jar
+            .seed_host(StdHost::new().with_declared_launch().with_sandbox_paths());
         let text = match self
             .jar
             .invoke_method_with_args(
@@ -195,7 +197,7 @@ fn the_standard_streams_exist_and_absorb_writes() {
 }
 
 #[test]
-fn the_runtime_object_exists_and_reports_its_processors() {
+fn the_runtime_object_is_a_singleton() {
     let fixture = Fixture::build("runtime");
     assert_eq!(fixture.text("runtime"), "true|true");
 }

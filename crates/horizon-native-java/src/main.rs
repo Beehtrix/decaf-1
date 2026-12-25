@@ -35,6 +35,9 @@ struct Cli {
     /// `--client-role`: run the requested Fabric stages in the physical client
     /// environment, including a client-only mod's `main` stage.
     client_role: bool,
+    /// `--sandbox-paths`: answer game, config and mods directories from the virtual
+    /// `/horizon` layout instead of counting them.
+    sandbox_paths: bool,
     path: String,
     kind: Option<String>,
     class: Option<String>,
@@ -49,6 +52,7 @@ impl Cli {
         let mut game_version = None;
         let mut game_block_classes = None;
         let mut client_role = false;
+        let mut sandbox_paths = false;
         let mut positional = Vec::new();
         let mut args = args.into_iter();
         while let Some(arg) = args.next() {
@@ -67,6 +71,8 @@ impl Cli {
                 game_block_classes = Some(args.next()?);
             } else if arg == "--client-role" {
                 client_role = true;
+            } else if arg == "--sandbox-paths" {
+                sandbox_paths = true;
             } else {
                 positional.push(arg);
             }
@@ -80,6 +86,7 @@ impl Cli {
             game_version,
             game_block_classes,
             client_role,
+            sandbox_paths,
             path: positional.next()?,
             kind: positional.next(),
             class: positional.next(),
@@ -847,8 +854,8 @@ fn main() -> ExitCode {
     let Some(cli) = Cli::parse(std::env::args().skip(1)) else {
         eprintln!(
             "usage: horizon-native-java [--json] [--mixin-plans] [--weave <out.jar>] \
-             [--link <jar>]... [--game-version <version>] [--game-block-classes <path>] [--client-role] <mod.jar> \
-             [main|client|server|neoforge] [class]"
+             [--link <jar>]... [--game-version <version>] [--game-block-classes <path>] [--client-role] [--sandbox-paths] \
+             <mod.jar> [main|client|server|neoforge] [class]"
         );
         return ExitCode::FAILURE;
     };
@@ -860,6 +867,7 @@ fn main() -> ExitCode {
         game_version,
         game_block_classes,
         client_role,
+        sandbox_paths,
         path,
         kind: requested_kind,
         class: explicit_class,
@@ -1015,7 +1023,13 @@ fn main() -> ExitCode {
     } else {
         "SERVER"
     };
-    let mut seed = StdHost::with_counted_history().with_environment_type(side);
+    // Decaf's declared launch, as the game's own jar hosts use it.
+    let mut seed = StdHost::with_counted_history()
+        .with_environment_type(side)
+        .with_declared_launch();
+    if sandbox_paths {
+        seed = seed.with_sandbox_paths();
+    }
     if let Some(version) = game_version {
         seed = seed.with_game_version(version);
     }
@@ -1479,6 +1493,7 @@ mod tests {
             game_version: None,
             game_block_classes: None,
             client_role: false,
+            sandbox_paths: false,
             path: "mod.jar".into(),
             kind: Some("client".into()),
             class: Some("demo.Main".into()),
@@ -1501,11 +1516,20 @@ mod tests {
                 game_version: None,
                 game_block_classes: None,
                 client_role: true,
+                sandbox_paths: false,
                 path: "mod.jar".into(),
                 kind: Some("main".into()),
                 class: None,
             })
         );
+    }
+
+    #[test]
+    fn sandbox_paths_flag_is_opt_in() {
+        let given = parse(&["--sandbox-paths", "mod.jar", "main"]).unwrap();
+        assert!(given.sandbox_paths);
+        assert_eq!(given.kind.as_deref(), Some("main"));
+        assert!(!parse(&["mod.jar", "main"]).unwrap().sandbox_paths);
     }
 
     #[test]
@@ -1518,6 +1542,7 @@ mod tests {
             game_version: None,
             game_block_classes: None,
             client_role: false,
+            sandbox_paths: false,
             path: "mod.jar".into(),
             kind: None,
             class: None,
@@ -1536,6 +1561,7 @@ mod tests {
             game_version: None,
             game_block_classes: None,
             client_role: false,
+            sandbox_paths: false,
             path: "mod.jar".into(),
             kind: None,
             class: None,
@@ -1559,6 +1585,7 @@ mod tests {
             game_version: Some("26.3".into()),
             game_block_classes: None,
             client_role: false,
+            sandbox_paths: false,
             path: "mod.jar".into(),
             kind: Some("neoforge".into()),
             class: None,
@@ -1591,6 +1618,7 @@ mod tests {
             game_version: None,
             game_block_classes: Some("classes.json".into()),
             client_role: false,
+            sandbox_paths: false,
             path: "mod.jar".into(),
             kind: Some("server".into()),
             class: None,
@@ -1614,6 +1642,7 @@ mod tests {
                 game_version: None,
                 game_block_classes: None,
                 client_role: false,
+                sandbox_paths: false,
                 path: "mod.jar".into(),
                 kind: None,
                 class: None,

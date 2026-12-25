@@ -198,6 +198,8 @@ pub enum HostKind {
     /// `java.nio.file.Path`: key the path as `UnixPath` keeps it
     /// (`host_path.rs`).
     Path,
+    /// An existing regular entry on the running mod’s zip filesystem.
+    ZipEntryPath,
     /// A NeoForge `FMLPaths` constant: key its name.
     FmlPath,
     /// A `StandardWatchEventKinds` constant: key its name (`host_watch.rs`).
@@ -432,6 +434,11 @@ pub enum HostKind {
     /// The `Sink` a stream push hands a jar spliterator as its `Consumer`:
     /// key `<push>:<stage>` (`stream_pipeline.rs`).
     StreamSink,
+    /// `Stream.iterator()`'s `Spliterators.1Adapter` (and the primitive
+    /// streams' `PrimitiveIterator`s): key `<kind>:<n>`, `kind` one of `r`
+    /// (a `Stream`), `i`, `l`, `d`, `n` the runtime's iterator number
+    /// (`stream_iterator.rs`).
+    StreamIterator,
     /// `Collector.of(...)`'s `Collectors.CollectorImpl`: key the runtime's
     /// collector number (`stream_pipeline.rs`).
     Collector,
@@ -544,13 +551,20 @@ pub enum HostKind {
     ArtifactVersion,
     /// `java.util.UUID`: key its canonical text (`host_jdk_value.rs`).
     Uuid,
-    /// Fabric Loader's `SemanticVersion`: key its version text, one of the texts
-    /// `fabric_version.rs` has an oracle row for.
+    /// Fabric Loader's `SemanticVersion`: key its version text, one that
+    /// `fabric_version.rs` `parse` accepts (an ASCII text the loader's parser turns into a
+    /// `SemanticVersion`).
     FabricVersion,
     /// `java.time.Duration`: key its nanoseconds (`host_jdk_value.rs`).
     Duration,
+    /// `java.time.format.DateTimeFormatter` of `ofPattern`: key a serial, the pattern and the
+    /// locale (`datetime_formatter.rs`).
+    DateTimeFormatter,
     /// `java.net.URI`: key its text (`host_jdk_value.rs`).
     Uri,
+    /// The `DecimalFormat` of `NumberFormat.get*Instance(Locale)`: key a serial, the factory
+    /// and the locale family (`number_format.rs`); its settings are kept by serial.
+    NumberFormat,
     /// A game entity (`ServerPlayer`, a mob, the client's `LocalPlayer`): key
     /// its marker (`game/player/<uuid>`, `game/entity/<id>`), one object per
     /// entity (`game_object.rs`, #156 P16).
@@ -802,6 +816,13 @@ pub(crate) trait Nested {
     fn map_entry_parts(&mut self, value: &Value) -> Option<(Value, Value)> {
         let _ = value;
         None
+    }
+    /// Whether a host `Map.Entry` is an entry of a fastutil map (or wraps one): its
+    /// `toString` is the library's own (`key=>value`), not `AbstractMap`'s, so the host
+    /// does not print it.
+    fn is_fastutil_entry(&mut self, value: &Value) -> bool {
+        let _ = value;
+        false
     }
     /// The handle key a jar's own `BlockPos`/`LevelResource` has
     /// (`jar_server_values.rs`): `None` for any other value or where this
@@ -1310,6 +1331,13 @@ const KINDS: &[KindInfo] = &[
         class: ClassRule::Fixed("sun/nio/fs/UnixPath"),
         canonical: never_canonical,
         methods: &crate::host_path::PATH,
+    },
+    KindInfo {
+        kind: HostKind::ZipEntryPath,
+        tag: "zpath",
+        class: ClassRule::Fixed("jdk/nio/zipfs/ZipPath"),
+        canonical: never_canonical,
+        methods: &crate::host_path::ZIP_ENTRY_PATH,
     },
     KindInfo {
         kind: HostKind::FmlPath,
@@ -2214,6 +2242,19 @@ const KINDS: &[KindInfo] = &[
         methods: &crate::host_events::DECLARED_TYPE_METHODS,
     },
     KindInfo {
+        kind: HostKind::StreamIterator,
+        tag: "sitr",
+        // The adapter's class (`Spliterators$1Adapter`...) is not modelled:
+        // only its declared types are known; `getClass()` is counted.
+        class: ClassRule::Unknown {
+            declared: crate::stream_pipeline::stream_iterator::iterator_types,
+        },
+        // The key is a per-runtime number: two handles are one iterator only
+        // when their keys are.
+        canonical: never_canonical,
+        methods: &crate::host_events::DECLARED_TYPE_METHODS,
+    },
+    KindInfo {
         kind: HostKind::Collector,
         tag: "coll",
         class: ClassRule::Fixed("java/util/stream/Collectors$CollectorImpl"),
@@ -2601,11 +2642,28 @@ const KINDS: &[KindInfo] = &[
         methods: &crate::host_jdk_value::DURATION_METHODS,
     },
     KindInfo {
+        kind: HostKind::DateTimeFormatter,
+        tag: "dtfm",
+        class: ClassRule::Fixed("java/time/format/DateTimeFormatter"),
+        // A serial per `ofPattern` call: the class has no `equals`, a key is one object.
+        canonical: always_canonical,
+        methods: &crate::datetime_formatter::METHODS,
+    },
+    KindInfo {
         kind: HostKind::Uri,
         tag: "uri",
         class: ClassRule::Fixed("java/net/URI"),
         canonical: never_canonical,
         methods: &crate::host_jdk_value::URI_METHODS,
+    },
+    KindInfo {
+        kind: HostKind::NumberFormat,
+        tag: "nfmt",
+        // Every `get*Instance` makes a `DecimalFormat` (Java 25, for each locale held).
+        class: ClassRule::Fixed("java/text/DecimalFormat"),
+        // A serial per factory call.
+        canonical: always_canonical,
+        methods: &crate::number_format::METHODS,
     },
     KindInfo {
         kind: HostKind::GameEntity,

@@ -153,6 +153,49 @@ public final class Probe {
         catch (ConcurrentModificationException e) { sb.append("CME"); }
         return sb.toString();
     }
+
+    // #753: `Vector.remove(int)` moves `modCount` before it checks the index.
+    static final class Own extends Vector<Integer> {}
+    static final class OwnStack extends Stack<Integer> {}
+    static Vector<Integer> fill(Vector<Integer> v, int n) { for (int i = 1; i <= n; i++) v.add(i); return v; }
+    static String thrown(Runnable act) {
+        try { act.run(); return "ok"; }
+        catch (ArrayIndexOutOfBoundsException e) { return "AIOOBE(" + e.getMessage() + ")"; }
+        catch (IndexOutOfBoundsException e) { return "IOOBE(" + e.getMessage() + ")"; }
+        catch (ConcurrentModificationException e) { return "CME"; }
+    }
+    static String removeAt(Vector<Integer> v, Runnable act) {
+        Iterator<Integer> it = v.iterator();
+        String first = thrown(act);
+        return first + " " + thrown(() -> it.next()) + " " + v.size();
+    }
+    public static String vectorRemovePastEnd() { Vector<Integer> v = fill(new Vector<>(), 2); return removeAt(v, () -> v.remove(5)); }
+    public static String vectorRemoveAtSize() { Vector<Integer> v = fill(new Vector<>(), 2); return removeAt(v, () -> v.remove(2)); }
+    public static String vectorRemoveFromEmpty() { Vector<Integer> v = new Vector<>(); return removeAt(v, () -> v.remove(0)); }
+    public static String stackRemovePastEnd() { Stack<Integer> v = new Stack<>(); v.add(1); v.add(2); return removeAt(v, () -> v.remove(5)); }
+    public static String listRemovePastEnd() { Vector<Integer> v = fill(new Vector<>(), 2); List<Integer> l = v; return removeAt(v, () -> l.remove(5)); }
+    public static String listRefRemovePastEnd() { Vector<Integer> v = fill(new Vector<>(), 2); List<Integer> l = v; IntFunction<Integer> f = l::remove; return removeAt(v, () -> f.apply(5)); }
+    public static String vectorRefRemovePastEnd() { Vector<Integer> v = fill(new Vector<>(), 2); IntConsumer f = v::remove; return removeAt(v, () -> f.accept(7)); }
+    public static String subclassRemovePastEnd() { Vector<Integer> v = fill(new Own(), 2); return removeAt(v, () -> v.remove(5)); }
+    public static String subclassStackRemovePastEnd() { Vector<Integer> v = fill(new OwnStack(), 2); return removeAt(v, () -> v.remove(5)); }
+    public static String copiedRemovePastEnd() { Vector<Integer> v = new Vector<>(List.of(1, 2)); return removeAt(v, () -> v.remove(5)); }
+    public static String synchronizedRemovePastEnd() { Vector<Integer> v = fill(new Vector<>(), 2); List<Integer> s = Collections.synchronizedList(v); return removeAt(v, () -> s.remove(5)); }
+    public static String viewAfterRemovePastEnd() {
+        Vector<Integer> v = fill(new Vector<>(), 2); List<Integer> s = v.subList(0, 1);
+        return thrown(() -> v.remove(5)) + " " + thrown(() -> s.size()) + " " + v;
+    }
+    public static String loopRemovePastEnd() { Vector<Integer> v = fill(new Vector<>(), 4); return loop(v, () -> thrown(() -> v.remove(9))); }
+    // A view checks its own size first, and an `ArrayList` its own: neither moves.
+    public static String viewRemovePastEnd() {
+        Vector<Integer> v = fill(new Vector<>(), 4); List<Integer> s = v.subList(1, 3); Iterator<Integer> it = v.iterator();
+        return thrown(() -> s.remove(5)) + " " + thrown(() -> it.next()) + " " + s;
+    }
+    public static String arrayListRemovePastEnd() {
+        List<Integer> l = list(); Iterator<Integer> it = l.iterator();
+        return thrown(() -> l.remove(5)) + " " + thrown(() -> it.next());
+    }
+    // The message of a negative index names the backing array's length.
+    public static String vectorRemoveNegative() { Vector<Integer> v = fill(new Vector<>(), 2); return removeAt(v, () -> v.remove(-1)); }
 }
 "##;
 
@@ -397,5 +440,95 @@ fn array_deque_iterator_meets_the_emptied_slot() {
     assert_exact(
         "array-deque-iterator-meets-the-emptied-s",
         &[("dequeLoopPollLast", "123CME")],
+    );
+}
+
+/// #753: `Vector.remove(int)` (and `Stack`'s) throws past the end with
+/// `Vector`'s own message after moving `modCount`, so a live iterator or
+/// view throws. A view or an `ArrayList` checks its size first.
+#[test]
+fn vector_remove_past_the_end_throws_after_moving_mod_count() {
+    assert_exact(
+        "vector-remove-past-the-end-throws-after",
+        &[
+            (
+                "vectorRemovePastEnd",
+                "AIOOBE(Array index out of range: 5) CME 2",
+            ),
+            (
+                "vectorRemoveAtSize",
+                "AIOOBE(Array index out of range: 2) CME 2",
+            ),
+            (
+                "vectorRemoveFromEmpty",
+                "AIOOBE(Array index out of range: 0) CME 0",
+            ),
+            (
+                "stackRemovePastEnd",
+                "AIOOBE(Array index out of range: 5) CME 2",
+            ),
+            (
+                "listRemovePastEnd",
+                "AIOOBE(Array index out of range: 5) CME 2",
+            ),
+            (
+                "listRefRemovePastEnd",
+                "AIOOBE(Array index out of range: 5) CME 2",
+            ),
+            (
+                "vectorRefRemovePastEnd",
+                "AIOOBE(Array index out of range: 7) CME 2",
+            ),
+            (
+                "subclassRemovePastEnd",
+                "AIOOBE(Array index out of range: 5) CME 2",
+            ),
+            (
+                "subclassStackRemovePastEnd",
+                "AIOOBE(Array index out of range: 5) CME 2",
+            ),
+            (
+                "copiedRemovePastEnd",
+                "AIOOBE(Array index out of range: 5) CME 2",
+            ),
+            (
+                "synchronizedRemovePastEnd",
+                "AIOOBE(Array index out of range: 5) CME 2",
+            ),
+            (
+                "viewAfterRemovePastEnd",
+                "AIOOBE(Array index out of range: 5) CME [1, 2]",
+            ),
+            ("loopRemovePastEnd", "12CME[1, 2, 3, 4]"),
+            (
+                "viewRemovePastEnd",
+                "IOOBE(Index 5 out of bounds for length 2) ok [2, 3]",
+            ),
+            (
+                "arrayListRemovePastEnd",
+                "IOOBE(Index 5 out of bounds for length 4) ok",
+            ),
+        ],
+    );
+}
+
+/// A negative index fails in the backing array, whose length the message
+/// names and the host does not keep: JDK 25 answers
+/// `AIOOBE(Index -1 out of bounds for length 10) CME 2`; the call is counted.
+#[test]
+fn vector_remove_at_a_negative_index_is_counted() {
+    let fixture = fixture("vector-remove-at-a-negative-index-is-cou");
+    let mut host = fixture.jar.seed_host(StdHost::new());
+    let result = fixture.jar.invoke_method(
+        "demo/Probe",
+        "vectorRemoveNegative",
+        "()Ljava/lang/String;",
+        None,
+        &mut host,
+    );
+    let counted = host.unknown_host_calls();
+    assert!(
+        counted.contains(&("java/util/Vector#remove(I)Ljava/lang/Object;".into(), 1)),
+        "{result:?} {counted:?}"
     );
 }

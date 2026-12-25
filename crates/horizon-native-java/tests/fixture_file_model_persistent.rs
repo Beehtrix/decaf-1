@@ -109,13 +109,34 @@ public final class Probe {
             return "read-existing-failed";
         }
     }
+
+    // #755: `UnixFileSystem.resolve` drops a child that is only `/`.
+    public static String rootChild() {
+        StringBuilder out = new StringBuilder();
+        String[] parents = {null, "", "/", "a", "a/", "/x/y/"};
+        String[] children = {"/", "//", "/b", "b/", ""};
+        for (String parent : parents) {
+            for (String child : children) {
+                File named = new File(parent, child);
+                File nested = new File(parent == null ? null : new File(parent), child);
+                out.append(row(named));
+                if (!row(named).equals(row(nested)) || !named.equals(nested)) out.append('!').append(row(nested));
+            }
+            out.append('\n');
+        }
+        return out.toString();
+    }
+
+    static String row(File file) {
+        return "[" + file.getPath() + "," + file + "," + file.getName() + "," + file.getParent() + "," + file.toPath() + "]";
+    }
 }
 "#;
 
 #[test]
 fn virtual_files_persist_between_callbacks_but_not_fresh_hosts() {
     let fixture = Fixture::build("file-model-persistent", &[("demo/Probe.java", PROBE)]);
-    let mut host = fixture.jar.seed_host(StdHost::new());
+    let mut host = fixture.jar.seed_host(StdHost::new().with_sandbox_paths());
     assert_eq!(
         fixture.text_on(&mut host, "write"),
         "/horizon/game/audit.txt|2"
@@ -126,7 +147,7 @@ fn virtual_files_persist_between_callbacks_but_not_fresh_hosts() {
     );
 
     assert_eq!(host.unknown_host_call_count(), 0);
-    let mut fresh = fixture.jar.seed_host(StdHost::new());
+    let mut fresh = fixture.jar.seed_host(StdHost::new().with_sandbox_paths());
     assert_eq!(fixture.text_on(&mut fresh, "missing"), "missing");
 }
 
@@ -136,7 +157,7 @@ fn canonical_paths_are_lexical_and_unclosed_writers_open_files() {
         "file-model-persistent-canonical",
         &[("demo/Probe.java", PROBE)],
     );
-    let mut host = fixture.jar.seed_host(StdHost::new());
+    let mut host = fixture.jar.seed_host(StdHost::new().with_sandbox_paths());
     assert_eq!(
         fixture.text_on(&mut host, "canonical"),
         "/horizon/game/a/../b|/horizon/game/b|/horizon/game/a/../b|/horizon/game/b|/horizon/game/b|x"
@@ -166,4 +187,34 @@ fn persistent_file_state_has_entry_and_byte_bounds() {
         .store_persistent_io_state(BTreeMap::new(), files, BTreeMap::new(), BTreeSet::new())
         .unwrap_err();
     assert!(error.to_string().contains("bytes="));
+}
+
+/// #755: one line per parent (`null`, `""`, `/`, `a`, `a/`, `/x/y/`), one
+/// `[getPath,toString,getName,getParent,toPath]` per child (`/`, `//`, `/b`,
+/// `b/`, `""`), as JDK 25 prints it for a `String` or a `File` parent alike.
+#[test]
+fn a_child_that_is_only_a_slash_resolves_to_the_parent() {
+    let fixture = Fixture::build(
+        "file-model-persistent-root-child",
+        &[("demo/Probe.java", PROBE)],
+    );
+    let mut host = fixture
+        .jar
+        .seed_host(StdHost::new().with_property("file.separator", "/"));
+    assert_eq!(
+        fixture.text_on(&mut host, "rootChild"),
+        "[/,/,,null,/][/,/,,null,/][/b,/b,b,/,/b][b,b,b,null,b][,,,null,]\n\
+         [/,/,,null,/][/,/,,null,/][/b,/b,b,/,/b][/b,/b,b,/,/b][/,/,,null,/]\n\
+         [/,/,,null,/][/,/,,null,/][/b,/b,b,/,/b][/b,/b,b,/,/b][/,/,,null,/]\n\
+         [a,a,a,null,a][a,a,a,null,a][a/b,a/b,b,a,a/b][a/b,a/b,b,a,a/b][a,a,a,null,a]\n\
+         [a,a,a,null,a][a,a,a,null,a][a/b,a/b,b,a,a/b][a/b,a/b,b,a,a/b][a,a,a,null,a]\n\
+         [/x/y,/x/y,y,/x,/x/y][/x/y,/x/y,y,/x,/x/y][/x/y/b,/x/y/b,b,/x/y,/x/y/b]\
+         [/x/y/b,/x/y/b,b,/x/y,/x/y/b][/x/y,/x/y,y,/x,/x/y]\n"
+    );
+    assert_eq!(
+        host.unknown_host_call_count(),
+        0,
+        "{:?}",
+        host.unknown_host_calls()
+    );
 }

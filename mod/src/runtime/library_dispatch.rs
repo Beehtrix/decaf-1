@@ -19,6 +19,67 @@ impl<H: Host> Runtime<'_, H> {
         class: &str,
         method: &str,
     ) -> Result<Option<Value>, NativeError> {
+        // Gate default filesystem operations before the attribute, copy,
+        // move and writer models, including calls through method references.
+        let file_arg = r.descriptor.starts_with("(Ljava/io/File;");
+        let filename = file_arg || r.descriptor.starts_with("(Ljava/lang/String;");
+        // These overloads open a file, unlike PrintStream(OutputStream)
+        // and Formatter(Appendable). They have no sandbox implementation.
+        if r.name == "<init>"
+            && filename
+            && matches!(
+                r.owner.as_str(),
+                "java/io/RandomAccessFile" | "java/io/PrintStream" | "java/util/Formatter"
+            )
+        {
+            return self.host.unknown_operand_call(r).map(Some);
+        }
+        if !self.host.sandbox_paths()
+            && match r.owner.as_str() {
+                "java/nio/file/Files" => true,
+                "java/io/File" => matches!(
+                    r.name.as_str(),
+                    "exists"
+                        | "isFile"
+                        | "isDirectory"
+                        | "length"
+                        | "createNewFile"
+                        | "delete"
+                        | "mkdir"
+                        | "mkdirs"
+                ),
+                "java/io/FileInputStream"
+                | "java/io/FileOutputStream"
+                | "java/io/FileReader"
+                | "java/io/FileWriter" => r.name == "<init>",
+                "java/io/PrintWriter" => r.name == "<init>" && filename,
+                "java/util/Scanner" => {
+                    r.name == "<init>"
+                        && (file_arg || r.descriptor.starts_with("(Ljava/nio/file/Path;"))
+                }
+                _ => false,
+            }
+        {
+            return self.host.unknown_operand_call(r).map(Some);
+        }
+        // A zip entry and a default-filesystem path can have identical
+        // text. Never let the latter's operations consume the former.
+        if r.owner == "java/nio/file/Files" && args.iter().any(host_path::is_zip_entry) {
+            return match r.name.as_str() {
+                "exists" | "isRegularFile" => Ok(Some(Value::Int(1))),
+                "notExists" | "isDirectory" => Ok(Some(Value::Int(0))),
+                _ => self.host.unknown_operand_call(r).map(Some),
+            };
+        }
+        if r.owner == "java/nio/file/Path"
+            && (receiver.is_some_and(host_path::is_zip_entry)
+                || args.iter().any(host_path::is_zip_entry))
+        {
+            return match r.name.as_str() {
+                "isAbsolute" => Ok(Some(Value::Int(1))),
+                _ => self.host.unknown_operand_call(r).map(Some),
+            };
+        }
         // `Class.forName` / `ClassLoader.loadClass` of a class real Fabric refuses to load,
         // from a method reference or handle as from a direct call (`mixin_class_loading.rs`).
         if let Some(counted) = self.count_refused_reflective_load(r, receiver, args)? {
@@ -27,6 +88,9 @@ impl<H: Host> Runtime<'_, H> {
         if let Some(counted) = self.count_refused_reflective_member_load(r, receiver, args)? {
             return Ok(Some(counted));
         }
+        // Also a method reference to a fastutil map's method (`map::put`), which reaches the
+        // model without the call instruction's dispatch (`iteration_guard.rs`).
+        self.note_fastutil_map_call(r, receiver, args);
         if let Some(receiver) = receiver
             && let Some(result) = crate::runtime::commons_fraction::instance_call(r, receiver, args)
         {
@@ -70,11 +134,12 @@ impl<H: Host> Runtime<'_, H> {
         if let Some(value) = night_config::invoke(r, args) {
             return Ok(Some(value));
         }
-        // Netty's platform probe. The host reports `os.name=Linux`, so the
-        // three predicates are that platform's answers (the same ones
-        // `System.getProperty("os.name")` implies).
-        if let Some(value) = netty_platform_static(r) {
-            return Ok(Some(value));
+        // Netty caches launch-dependent OS predicates.
+        if r.owner == "io/netty/util/internal/PlatformDependent"
+            && r.descriptor == "()Z"
+            && matches!(r.name.as_str(), "isLinux" | "isOsx" | "isWindows")
+        {
+            return self.host.unknown_operand_call(r).map(Some);
         }
         // Commons IO text files behind the host's virtual file table.
         if let Some(value) = self.invoke_commons_io(r, args)? {
@@ -127,6 +192,9 @@ impl<H: Host> Runtime<'_, H> {
             return Ok(Some(value));
         }
         if let Some(value) = self.invoke_class_is_instance(r, receiver, args)? {
+            return Ok(Some(value));
+        }
+        if let Some(value) = self.invoke_fastutil_entry_iterator(r, receiver, args)? {
             return Ok(Some(value));
         }
         if let Some(value) = self.invoke_fastutil_primitive(r, receiver, args)? {
@@ -972,6 +1040,94 @@ impl<H: Host> Runtime<'_, H> {
         }))
     }
 
+    /// The iterator of a linked fastutil map's entry set, and its cursor.
+    ///
+    /// `Object2BooleanLinkedOpenHashMap.object2BooleanEntrySet()` is a
+    /// `FastSortedEntrySet` whose `iterator()` walks the entries in insertion
+    /// order, one new entry per `next()`, and whose `hasNext`/`next`/`remove`
+    /// are `Iterator`'s: a bare `NoSuchElementException` past the end, a bare
+    /// `IllegalStateException` for a `remove` with no entry to remove. The
+    /// entry set is the host's `Map.entrySet()` view of the map (the call that
+    /// made it, above), so its iterator is the host's, guarded
+    /// (`iteration_guard.rs`) because fastutil's iterator reads its map live
+    /// and never fails fast: a map changed under it is counted.
+    ///
+    /// Only the linked hash maps return a `FastSortedEntrySet`: the tree maps'
+    /// entry set is an unrelated `ObjectSortedSet` in natural key order, which
+    /// the host's insertion-ordered map table does not model, so their calls
+    /// stay counted. `fastIterator()` stays counted too: it reuses one entry
+    /// object for every `next()`, where the host makes one per element.
+    fn invoke_fastutil_entry_iterator(
+        &mut self,
+        r: &MethodRef,
+        receiver: Option<&Value>,
+        args: &[Value],
+    ) -> Result<Option<Value>, NativeError> {
+        const FAST_SORTED: &str =
+            "it/unimi/dsi/fastutil/objects/Object2BooleanSortedMap$FastSortedEntrySet";
+        const BIDIRECTIONAL: &str = "it/unimi/dsi/fastutil/objects/ObjectBidirectionalIterator";
+        let Some(receiver) = receiver else {
+            return Ok(None);
+        };
+        if r.owner == FAST_SORTED
+            && r.name == "iterator"
+            && r.descriptor == "()Lit/unimi/dsi/fastutil/objects/ObjectBidirectionalIterator;"
+        {
+            if !self.is_linked_fastutil_entry_set(receiver) {
+                return Ok(None);
+            }
+            // fastutil makes a new entry object for every `next()`; the host's copy of the
+            // entry set holds one per key, which every iterator over the copy returns. A
+            // second iterator over one entry set, with no `object2BooleanEntrySet()` call
+            // between (which makes the copy's entries anew), would hand out the entries of the
+            // first (`==`, an identity map and a set of entries tell them apart in Java):
+            // counted.
+            if self.host.note_fastutil_entry_set_iterated(receiver, true) {
+                return Ok(None);
+            }
+            let iterator = self.host.invoke_instance(
+                &MethodRef {
+                    owner: "java/util/Set".into(),
+                    name: "iterator".into(),
+                    descriptor: "()Ljava/util/Iterator;".into(),
+                },
+                receiver,
+                &[],
+            )?;
+            self.guard_fastutil_iterator(&iterator, receiver)?;
+            return Ok(Some(iterator));
+        }
+        // `hasNext`/`next`/`remove` typed as the fastutil iterator are
+        // `Iterator`'s, on an iterator this model made (a fastutil-guarded one).
+        if r.owner == BIDIRECTIONAL
+            && matches!(
+                (r.name.as_str(), r.descriptor.as_str()),
+                ("hasNext", "()Z") | ("next", "()Ljava/lang/Object;") | ("remove", "()V")
+            )
+            && crate::runtime::host_iterator::marker(receiver)
+                .and_then(|marker| self.host.iterator_guard(marker))
+                .is_some_and(|guard| guard.fastutil)
+        {
+            let iterator = MethodRef {
+                owner: "java/util/Iterator".into(),
+                name: r.name.clone(),
+                descriptor: r.descriptor.clone(),
+            };
+            // Through the iteration guard first: a map changed under the iterator is counted
+            // whatever type the program gives the iterator.
+            if let Some(answer) =
+                self.invoke_iteration_guard(&iterator, 0xb9, Some(receiver), args)?
+            {
+                return Ok(Some(answer));
+            }
+            return self
+                .host
+                .invoke_instance(&iterator, receiver, args)
+                .map(Some);
+        }
+        Ok(None)
+    }
+
     /// A fastutil collection's primitive overloads, answered through the
     /// `java.util` method they specialise.
     ///
@@ -997,6 +1153,12 @@ impl<H: Host> Runtime<'_, H> {
         if r.name == "<init>" {
             if kind == "map" && crate::runtime::expect_ref(&receiver).is_some() {
                 self.host.register_mutable_collection(&receiver, kind);
+                // Only a no-arg constructor leaves the host table equal to the Java map
+                // (the copy constructors fill the Java map, never the host's).
+                self.host.mark_exact_fastutil_map(
+                    &receiver,
+                    r.owner == LINKED_OBJECT2BOOLEAN_MAP && r.descriptor == "()V",
+                );
             }
             return Ok(Some(Value::Void));
         }
@@ -1011,10 +1173,12 @@ impl<H: Host> Runtime<'_, H> {
                 == "()Lit/unimi/dsi/fastutil/objects/Object2BooleanSortedMap$FastSortedEntrySet;"
                 || r.descriptor == "()Ljava/lang/Iterable;")
         {
-            return self
+            let set = self
                 .host
-                .invoke_instance(&java_map_entry_set(), &receiver, &[])
-                .map(Some);
+                .invoke_instance(&java_map_entry_set(), &receiver, &[])?;
+            // The host's copy of the set is made again, with new entry objects.
+            self.host.note_fastutil_entry_set_iterated(&set, false);
+            return Ok(Some(set));
         }
         let primitive = |descriptor: &str| descriptor.len() == 1 && descriptor != "V";
         if !parameters.iter().any(|parameter| primitive(parameter)) && !primitive(&result) {
@@ -2363,25 +2527,6 @@ impl<H: Host> Runtime<'_, H> {
     }
 }
 
-/// The text of the jar resource the host's virtual filesystem answers for
-/// `path` (`Files.exists` checks the same table), opened the way
-/// `ClassLoader.getResourceAsStream` opens it; `None` when there is none.
-pub(super) fn resource_text<H: Host + ?Sized>(host: &mut H, path: &str) -> Option<String> {
-    let name = path.trim_start_matches('/');
-    let stream = host
-        .invoke_instance(
-            &MethodRef {
-                owner: "java/lang/ClassLoader".into(),
-                name: "getResourceAsStream".into(),
-                descriptor: "(Ljava/lang/String;)Ljava/io/InputStream;".into(),
-            },
-            &Value::Ref(Some("classloader/bootstrap".into())),
-            &[Value::Ref(Some(name.to_owned()))],
-        )
-        .ok()?;
-    host.resource_stream_text(expect_ref(&stream)?)
-}
-
 /// Whether `Class.forName` finds `internal` in the JDK the game runs on.
 ///
 /// Feature probes load a JDK class by name and branch on the
@@ -2441,6 +2586,11 @@ fn unbox_primitive(descriptor: &str, value: &Value) -> Value {
         _ => value.clone(),
     }
 }
+
+/// The one fastutil map class whose host table is modelled exactly enough to answer its entry set's
+/// iterator (`invoke_fastutil_entry_iterator`).
+pub(crate) const LINKED_OBJECT2BOOLEAN_MAP: &str =
+    "it/unimi/dsi/fastutil/objects/Object2BooleanLinkedOpenHashMap";
 
 /// The `java.util` collection kind (`map`, `list`, `set`) a fastutil
 /// collection class implements, from its name; a fastutil iterator, function
@@ -2548,17 +2698,3 @@ fn stack_trace_element(class: &str, method: &str) -> Value {
 /// Where `ModContainer.getRootPaths()` puts each mod's root in the virtual
 /// filesystem.
 pub(super) const MOD_ROOT_PREFIX: &str = "/horizon/mods/";
-
-/// Netty's OS predicates, answered for the platform the host reports
-/// (`os.name=Linux`). `PlatformDependent` caches these statics on the JVM, so
-/// one answer per name is all a caller can observe.
-fn netty_platform_static(r: &MethodRef) -> Option<Value> {
-    if r.owner != "io/netty/util/internal/PlatformDependent" {
-        return None;
-    }
-    match (r.name.as_str(), r.descriptor.as_str()) {
-        ("isOsx", "()Z") | ("isWindows", "()Z") => Some(Value::Int(0)),
-        ("isLinux", "()Z") => Some(Value::Int(1)),
-        _ => None,
-    }
-}

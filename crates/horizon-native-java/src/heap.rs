@@ -720,6 +720,8 @@ impl StdHost {
             .chain(self.block_property_builders.keys())
             .chain(self.block_state_properties.keys())
             .chain(self.block_copied_properties.iter())
+            .chain(self.exact_fastutil_maps.iter())
+            .chain(self.iterated_fastutil_entry_sets.iter())
             .chain(self.state_definition_builders.keys())
             .chain(self.block_default_states.keys())
             .chain(self.unknown_block_state_definitions.iter())
@@ -760,6 +762,8 @@ impl StdHost {
         self.block_property_builders.retain(|key, _| keep(key));
         self.block_state_properties.retain(|key, _| keep(key));
         self.block_copied_properties.retain(|key| keep(key));
+        self.exact_fastutil_maps.retain(|key| keep(key));
+        self.iterated_fastutil_entry_sets.retain(|key| keep(key));
         self.state_definition_builders.retain(|key, _| keep(key));
         self.block_default_states.retain(|key, _| keep(key));
         self.unknown_block_state_definitions.retain(|key| keep(key));
@@ -3266,6 +3270,8 @@ mod tests {
             "item_property_builders",
             "block_property_builders",
             "block_copied_properties",
+            "exact_fastutil_maps",
+            "iterated_fastutil_entry_sets",
             "block_state_properties",
             "state_definition_builders",
             "block_states",
@@ -3401,11 +3407,17 @@ mod tests {
             "game_block_classes",
             "service_providers",
             "current_time_millis",
-            "nano_time_origin",
+            "properties_complete",
+            "environment_complete",
+            "resources_complete",
+            "sandbox_paths",
+            "server_thread",
             "mods",
             "neoforge_mod_files",
             "run_loader",
             "own_loader_classes",
+            "own_module",
+            "sandbox_jar_entries",
             "own_mod_id",
             "fabric_metadata",
             "fabric_aliases",
@@ -3448,8 +3460,6 @@ mod tests {
             // Registry ids the jar built (`registry_contents.rs`): names, no objects.
             "jar_registries",
             "registry_lifecycles",
-            "random_seed_uniquifier",
-            "random_time_origin",
             "fired_creative_tab_registrations",
             "peak_identity_tokens",
             // Whether the bootstrap Mixin callbacks ran (`bootstrap_mixins.rs`): a flag.

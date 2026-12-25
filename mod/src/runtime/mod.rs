@@ -79,6 +79,8 @@ mod commons_lang;
 mod commons_pair;
 mod concurrent_sync;
 pub mod content;
+mod datetime_formatter;
+mod datetime_pattern;
 mod declarations_content;
 pub mod dependencies;
 mod dfu_codec;
@@ -215,6 +217,7 @@ mod jdk_locale_thread;
 mod jdk_model;
 mod jdk_new_set_from_map;
 mod jdk_object_methods;
+mod jdk_public_methods;
 mod jdk_reflect_proxy;
 mod jdk_skeletons;
 mod jdk_spliterators;
@@ -316,6 +319,8 @@ mod host_minted_keys_tests;
 #[cfg(test)]
 #[path = "memo_cache_tests.rs"]
 mod memo_cache_tests;
+mod number_format;
+mod number_format_model;
 mod priority_queue;
 mod pure_helpers;
 mod random_source;
@@ -403,7 +408,7 @@ pub(crate) use host_optional::{
     optional_int, optional_int_value, optional_long, optional_long_value, optional_payload,
     optional_present, optional_wrap,
 };
-pub(crate) use host_path::{path_text, path_value, unix_normal};
+pub(crate) use host_path::{file_name_and_parent, path_text, path_value, unix_normal};
 pub use host_ref::{HostKind, HostRef};
 pub use java_nbt::{MAX_DEPTH as NBT_MAX_DEPTH, Nbt, NbtCompound};
 pub use level_sound::{
@@ -3163,6 +3168,11 @@ pub trait Host {
         None
     }
 
+    /// Whether a host `Map.Entry` belongs to a fastutil map (or wraps such an entry).
+    fn map_entry_of_fastutil_map(&self, _value: &Value) -> bool {
+        false
+    }
+
     /// Whether a host map entry implements a fastutil primitive entry interface.
     fn map_entry_is_instance_of(&self, _value: &Value, _wanted: &str) -> Option<bool> {
         None
@@ -3257,6 +3267,14 @@ pub trait Host {
 
     fn repeated_collection(&self, _value: &Value) -> Option<(usize, Value)> {
         None
+    }
+
+    /// Whether `value` is a `newSetFromMap` set over an `IdentityHashMap`
+    /// with two or more keys: its iteration order is the keys' identity
+    /// hashes', which no run reproduces. Only `random_order` reads this, and
+    /// only for the handle itself, so a view of the set is not covered here.
+    fn set_from_map_order_unknown_value(&self, _value: &Value) -> bool {
+        false
     }
 
     /// Whether a `Collections$SetFromMap` receiver must route through the
@@ -3462,6 +3480,23 @@ pub trait Host {
         Vec::new()
     }
 
+    /// Record whether the fastutil map `map`'s host table mirrors the Java map exactly
+    /// (`library_dispatch.rs`: only a no-arg constructor does).
+    fn mark_exact_fastutil_map(&mut self, _map: &Value, _exact: bool) {}
+
+    fn is_exact_fastutil_map(&self, _map: &Value) -> bool {
+        false
+    }
+
+    /// Whether an iterator was already made from the fastutil entry set `set` since its entries
+    /// were last made, and record that one is now (`iterated`) or that its entries are new
+    /// (`!iterated`, which answers `false`). Every iterator over one host copy of the set hands
+    /// out the same entry objects, where each `next()` of fastutil's makes a new one
+    /// (`library_dispatch.rs`).
+    fn note_fastutil_entry_set_iterated(&mut self, _set: &Value, _iterated: bool) -> bool {
+        false
+    }
+
     /// The collection a `Collections.synchronized*` view wraps, when
     /// `value` is one (`synchronized_views.rs`).
     fn synchronized_wrapped(&self, _value: &Value) -> Option<Value> {
@@ -3643,6 +3678,23 @@ pub trait Host {
     /// An unseeded service answers an empty list, never a classpath scan.
     fn service_providers(&self, _service: &str) -> Vec<String> {
         Vec::new()
+    }
+
+    /// The startup value, independent of subsequent Properties writes.
+    fn initial_line_separator(&self) -> Option<&str> {
+        None
+    }
+
+    /// The startup `file.separator`, which `File.separatorChar` holds for the
+    /// whole run: `File.getName`, `getParent` and `getParentFile` split on its
+    /// first char. `None` when the launch did not declare it.
+    fn initial_file_separator(&self) -> Option<&str> {
+        None
+    }
+
+    /// Whether this invocation explicitly models the virtual sandbox layout.
+    fn sandbox_paths(&self) -> bool {
+        false
     }
 
     /// A Fabric origin's stored singleton root list, when this host models it.
@@ -4347,7 +4399,7 @@ pub struct UnknownCallsMark {
     erroneous: std::collections::BTreeSet<String>,
 }
 
-/// Deterministic, game-independent mappings for the small standard-library
+/// Game-independent mappings for the small standard-library
 /// surface commonly reached during mod bootstrap.
 #[derive(Debug, Clone)]
 pub struct StdHost {
@@ -4360,7 +4412,7 @@ pub struct StdHost {
     /// process classpath.
     resources: BTreeMap<String, String>,
     /// Bounded bytes for resources explicitly supplied by a loaded jar or
-    /// adapter. Marker-only resources keep an empty stream.
+    /// adapter. Reading a marker without its payload counts.
     resource_bytes: BTreeMap<String, ResourceBytes>,
     /// `data/` resources seeded directly on this host (`seed_host` / `with_resource_bytes`),
     /// kept separate from `resource_bytes` (which also merges linked-jar classpath resources
@@ -4438,14 +4490,12 @@ pub struct StdHost {
     /// the host classpath; callers must supply the service and provider class
     /// names they want visible to `ServiceLoader`.
     service_providers: BTreeMap<String, Vec<String>>,
-    /// Deterministic epoch value returned by `System.currentTimeMillis`.
-    ///
-    /// The native interpreter represents wide primitives with its bounded
-    /// integer value, so this is intentionally an `i32` rather than a host
-    /// clock read.  Keeping the value seeded makes bootstrap replayable.
-    current_time_millis: i32,
-    /// Monotonic origin for `System.nanoTime`; each host gets its own clock.
-    nano_time_origin: Instant,
+    /// Explicit wall-clock reading for this invocation, in epoch milliseconds.
+    current_time_millis: Option<i64>,
+    properties_complete: bool,
+    environment_complete: bool,
+    resources_complete: bool,
+    sandbox_paths: bool,
     mods: BTreeMap<String, String>,
     /// Each mod of a linked NeoForge jar: its own version, its file's first
     /// mod and that mod's version (`ModList`, `LoadingModList.getModFileById`,
@@ -4455,6 +4505,13 @@ pub struct StdHost {
     /// classes, for class precedence (`class_precedence.rs`).
     run_loader: class_precedence::RunLoader,
     own_loader_classes: BTreeSet<String>,
+    /// The running jar's named module on a NeoForge run (`seed_host`), which
+    /// `Class.getResource*` on one of its classes reads alone
+    /// (`own_module_resource`). `None` on a Fabric run, for an unseeded host,
+    /// and for a jar without `META-INF/neoforge.mods.toml`.
+    own_module: Option<Arc<OwnModule>>,
+    /// Only the running jar, before dependencies extend the classpath.
+    sandbox_jar_entries: Option<BTreeSet<String>>,
     /// The running jar's own mod id (its `fabric.mod.json`'s or `neoforge.mods.toml`'s): the one
     /// container whose files the host holds exactly (`fabric_builtin_pack.rs`).
     own_mod_id: Option<String>,
@@ -4520,6 +4577,11 @@ pub struct StdHost {
     /// Property builders / blocks created from `ofFullCopy` / `ofLegacyCopy` / `copy` whose
     /// source block's `hasCollision` is unknown (cleared if `.noCollision()` is called).
     block_copied_properties: BTreeSet<String>,
+    /// The fastutil maps whose host table mirrors the Java map exactly: made by a no-arg
+    /// constructor of a class whose key equality the table shares (`library_dispatch.rs`).
+    exact_fastutil_maps: BTreeSet<String>,
+    /// The fastutil entry sets an iterator was already made from.
+    iterated_fastutil_entry_sets: BTreeSet<String>,
     /// Properties captured from each mod block's virtual state-definition hook.
     block_state_properties: BTreeMap<String, BTreeMap<String, StatePropertyInfo>>,
     state_definition_builders: BTreeMap<String, String>,
@@ -4624,8 +4686,6 @@ pub struct StdHost {
     /// The next random source's number (`random_source.rs`): only ever grows, so a source
     /// made after another was collected or forgotten never takes a live one's key.
     next_random_source: u64,
-    random_seed_uniquifier: u64,
-    random_time_origin: std::time::Instant,
     /// The collections Java hands out as the same object on every call (a
     /// map's views, `System.getProperties()`), by what they are of: their
     /// keys (`StdHost::cached_collection`).
@@ -4782,6 +4842,7 @@ pub struct StdHost {
     /// callback receives (server, level, player, NeoForge event object) can
     /// answer from it. `None` outside [`NativeJar::run_game_listener`].
     game_event: Option<Box<events::EventFiring>>,
+    server_thread: bool,
     /// The client surface's registrations and current firing
     /// (`client_surface`): key mappings, HUD elements, the frame's snapshot.
     client: client_surface::ClientState,
@@ -4933,6 +4994,49 @@ fn opposite(direction: &str) -> &'static str {
     }
 }
 
+/// Resource names nearly every jar carries. Knot's first copy of one can come
+/// from any mod in the pack, so a lookup counts unless the class path is
+/// declared complete (`StdHost::resource_query`), except where a NeoForge
+/// mod's own module answers it (`StdHost::own_module_resource`).
+const COMMON_RESOURCE_NAMES: &[&str] = &[
+    "fabric.mod.json",
+    "META-INF/MANIFEST.MF",
+    "META-INF/neoforge.mods.toml",
+    "META-INF/mods.toml",
+    "pack.mcmeta",
+];
+
+/// A NeoForge mod jar's named module: its classes and its entry names
+/// (`StdHost::own_module_resource`).
+#[derive(Debug, Default)]
+struct OwnModule {
+    classes: BTreeSet<String>,
+    entries: BTreeSet<String>,
+    /// The jar's own marker and kept bytes for each [`COMMON_RESOURCE_NAMES`]
+    /// entry it ships. Captured from the jar itself, never from the host's
+    /// merged tables: those also hold linked jars' copies, which fill a name
+    /// whose own bytes were not kept (the per-entry cap or the resource
+    /// budget), and FML's module lookup never reads another jar.
+    common: BTreeMap<String, (String, Option<ResourceBytes>)>,
+}
+
+/// The separator properties of Decaf's declared launch
+/// ([`StdHost::with_declared_launch`]): what a stock JDK 25 reports on this
+/// platform when the launch passes no `-D` for them. JDK 25 on Linux and macOS
+/// gives `line.separator=\n`, `file.separator=/` and `path.separator=:`
+/// (checked on Temurin 25.0.5+8). The runtime's `File` model is JDK 25's
+/// `UnixFileSystem`, so other platforms declare none: Windows' `\r\n`, `\`
+/// and `;` would come with `WinNTFileSystem` path rules nothing here models.
+pub const DECLARED_LAUNCH_SEPARATORS: &[(&str, &str)] = if cfg!(unix) {
+    &[
+        ("line.separator", "\n"),
+        ("file.separator", "/"),
+        ("path.separator", ":"),
+    ]
+} else {
+    &[]
+};
+
 impl Default for StdHost {
     fn default() -> Self {
         Self::new()
@@ -4949,26 +5053,13 @@ impl StdHost {
 
     pub fn new() -> Self {
         Self {
-            properties: BTreeMap::from([
-                ("line.separator".into(), "\n".into()),
-                // Gson's `JavaVersion` and several mod bootstraps parse the
-                // runtime version during `<clinit>`. On the JVM these are
-                // always present; the bounded host answers a stable version
-                // instead of a null that turns into an NPE in `String.split`.
-                ("java.version".into(), "21.0.0".into()),
-                ("java.specification.version".into(), "21".into()),
-                ("java.vm.name".into(), "Horizon native Java".into()),
-                ("os.name".into(), "Linux".into()),
-                ("file.separator".into(), "/".into()),
-                // The JVM always sets the working directory and home. Config
-                // libraries build their file from them
-                // (`Path.of(System.getProperty("user.dir"), "config", name)`
-                // in tcdcommons), and a null first part is an NPE in
-                // `Path.of`. The working directory is the game directory
-                // `FabricLoader.getGameDir()` answers, as under a loader.
-                ("user.dir".into(), "/horizon/game".into()),
-                ("user.home".into(), "/horizon/home".into()),
-            ]),
+            // Stock Java 25 on the interpreter's Unix target. Patch level,
+            // vendor, OS name, home and working directory are launch inputs.
+            properties: BTreeMap::from([("java.specification.version".into(), "25".into())]),
+            properties_complete: false,
+            environment_complete: false,
+            resources_complete: false,
+            sandbox_paths: false,
             environment: BTreeMap::new(),
             resources: BTreeMap::new(),
             resource_bytes: BTreeMap::new(),
@@ -4992,12 +5083,13 @@ impl StdHost {
             item_required_features: BTreeMap::new(),
             fired_creative_tab_registrations: BTreeSet::new(),
             service_providers: BTreeMap::new(),
-            current_time_millis: 0,
-            nano_time_origin: Instant::now(),
+            current_time_millis: None,
             mods: BTreeMap::new(),
             neoforge_mod_files: BTreeMap::new(),
             run_loader: class_precedence::RunLoader::default(),
             own_loader_classes: BTreeSet::new(),
+            own_module: None,
+            sandbox_jar_entries: None,
             own_mod_id: None,
             fabric_metadata: BTreeMap::new(),
             fabric_aliases: BTreeMap::new(),
@@ -5026,6 +5118,8 @@ impl StdHost {
             item_property_builders: BTreeMap::new(),
             block_property_builders: BTreeMap::new(),
             block_copied_properties: BTreeSet::new(),
+            exact_fastutil_maps: BTreeSet::new(),
+            iterated_fastutil_entry_sets: BTreeSet::new(),
             block_state_properties: BTreeMap::new(),
             state_definition_builders: BTreeMap::new(),
             block_states: BTreeMap::new(),
@@ -5066,8 +5160,6 @@ impl StdHost {
             unmodifiable_collections: BTreeMap::new(),
             random_sources: BTreeMap::new(),
             next_random_source: 0,
-            random_seed_uniquifier: 8_682_522_807_148_012,
-            random_time_origin: std::time::Instant::now(),
             empty_collections: std::collections::BTreeSet::new(),
             shared_empties: BTreeMap::new(),
             cached_collections: BTreeMap::new(),
@@ -5138,6 +5230,7 @@ impl StdHost {
             next_shape_extraction: 0,
             retained_shape_probes: false,
             game_event: None,
+            server_thread: false,
             client: client_surface::ClientState::default(),
             render_objects: BTreeMap::new(),
             render_handles: BTreeSet::new(),
@@ -5523,7 +5616,33 @@ impl StdHost {
         }
     }
 
+    /// Unlike the general census fallback, a missing launch reading must
+    /// never enter arithmetic or a branch as a plausible zero. Keep the
+    /// producing call even for primitive results until the bytecode uses it.
+    fn missing_launch_value(&mut self, r: &MethodRef) -> Result<Value, NativeError> {
+        self.record_counted_host_call(r);
+        if self.strict_unknown_host_calls {
+            return Err(NativeError::UnknownHostCall(r.clone()));
+        }
+        self.has_unknown_values = true;
+        Ok(unknown_value(r))
+    }
+
     pub(crate) fn unknown_host_call(&mut self, r: &MethodRef) -> Result<Value, NativeError> {
+        // Both the bytecode object-method hook and direct host dispatch
+        // (including a plain new Object()) can reach the counted fallback.
+        // Neither may turn an unknown identity hash or OS flag into zero.
+        if matches!(
+            (r.owner.as_str(), r.name.as_str()),
+            ("java/lang/System", "identityHashCode")
+                | ("java/lang/Object", "hashCode")
+                | (
+                    "io/netty/util/internal/PlatformDependent",
+                    "isLinux" | "isOsx" | "isWindows"
+                )
+        ) {
+            return self.missing_launch_value(r);
+        }
         self.record_counted_host_call(r);
         if self.strict_unknown_host_calls {
             Err(NativeError::UnknownHostCall(r.clone()))
@@ -5864,9 +5983,57 @@ impl StdHost {
         }
     }
 
+    /// Supply the entire initial JVM property table before the first call.
+    /// Only a complete snapshot can establish that a key is absent.
+    pub fn with_system_properties(mut self, properties: BTreeMap<String, String>) -> Self {
+        self.properties = properties;
+        self.properties_complete = true;
+        self
+    }
+
+    /// Supply one known JVM property. Other keys remain unknown.
     pub fn with_property(mut self, key: impl Into<String>, value: impl Into<String>) -> Self {
         self.properties.insert(key.into(), value.into());
         self
+    }
+
+    /// Declare Decaf's own launch: the separators a stock JDK 25 reports on
+    /// the machine this runtime runs on ([`DECLARED_LAUNCH_SEPARATORS`]).
+    ///
+    /// The honesty reference is real Fabric on the same JDK, flags and
+    /// properties as Decaf's launch (`docs/java-mod-compat.md`, "Launch values
+    /// and class loaders"). Decaf passes no `-D` for these keys, so the
+    /// reference JVM holds its platform defaults, and `System.lineSeparator()`,
+    /// `println`, `%n`, the `File` separator constants and `File.getName` answer
+    /// from them exactly. Every production host (the game's server and client
+    /// jars, and the CLI) is built with this, and so is every fixture that
+    /// stands for one, so tests run the production launch.
+    ///
+    /// A key that is already seeded (a `-D` override, through
+    /// [`Self::with_property`]) keeps its value, and a complete snapshot
+    /// ([`Self::with_system_properties`]) is the whole declared table, so this
+    /// adds nothing to it: a key that snapshot lacks stays counted. On a
+    /// platform whose defaults the runtime does not model, nothing is declared
+    /// and every separator read stays counted.
+    pub fn with_declared_launch(mut self) -> Self {
+        if !self.properties_complete {
+            for (key, value) in DECLARED_LAUNCH_SEPARATORS {
+                self.properties
+                    .entry((*key).to_owned())
+                    .or_insert_with(|| (*value).to_owned());
+            }
+        }
+        self
+    }
+
+    /// The launch inputs this host answers from, for the run report: each
+    /// separator key with the value it holds, or absent when it is unknown
+    /// (and every read of it counts).
+    pub fn launch_inputs(&self) -> BTreeMap<String, String> {
+        ["line.separator", "file.separator", "path.separator"]
+            .into_iter()
+            .filter_map(|key| Some((key.to_owned(), self.properties.get(key)?.clone())))
+            .collect()
     }
 
     /// Seed the synthetic instance-callback bridges `woven` added so each
@@ -5897,8 +6064,14 @@ impl StdHost {
         Ok(self)
     }
 
-    /// Seed a deterministic environment value returned by `System.getenv`.
-    /// Unseeded keys remain absent; this method never reads the process environment.
+    /// Supply the entire Java process environment, including known absence.
+    pub fn with_environment(mut self, environment: BTreeMap<String, String>) -> Self {
+        self.environment = environment;
+        self.environment_complete = true;
+        self
+    }
+
+    /// Supply one real variable. This does not establish absence of other keys.
     pub fn with_environment_variable(
         mut self,
         key: impl Into<String>,
@@ -5908,16 +6081,25 @@ impl StdHost {
         self
     }
 
-    /// Seed a deterministic classpath resource marker. `ClassLoader` resource
-    /// queries return this marker when `name` is requested; absent names stay
-    /// null. This is metadata only and never reads a host file.
+    /// Use the fixture filesystem layout (working directory /horizon/game,
+    /// mods under /horizon/mods). Never inferred from a running mod's id.
+    pub fn with_sandbox_paths(mut self) -> Self {
+        self.sandbox_paths = true;
+        self
+    }
+
+    /// Declare the supplied fixture class path exhaustive, with at most one
+    /// URL per name. Real mod jars alone cannot establish this.
+    pub fn with_complete_resources(mut self) -> Self {
+        self.resources_complete = true;
+        self
+    }
+
+    /// Seed a resource marker. Only supplied bytes can back a stream.
     pub fn with_resource(mut self, name: impl Into<String>, marker: impl Into<String>) -> Self {
         let name = name.into().trim_start_matches('/').to_owned();
         let marker = marker.into();
-        self.resources.insert(name, marker.clone());
-        self.resource_streams
-            .entry(marker)
-            .or_insert((ResourceBytes::from(Vec::new()), 0));
+        self.resources.insert(name, marker);
         self
     }
 
@@ -5981,24 +6163,108 @@ impl StdHost {
         host_iterator::enumeration(marker)
     }
 
-    fn resource_stream(&mut self, name: &str) -> Value {
-        let name = name.strip_prefix('/').unwrap_or(name);
-        let Some(marker) = self.resource(name).map(|value| value.to_owned()) else {
-            return Value::Ref(None);
-        };
-        let bytes = self.resource_bytes.get(name).cloned().or_else(|| {
-            (!self.resources.contains_key(name))
-                .then(|| self.linked_classes.resource_payload(name).cloned())
-                .flatten()
-        });
-        if let Some(bytes) = bytes {
-            self.resource_streams.insert(marker.clone(), (bytes, 0));
+    fn resource_payload(&self, name: &str) -> Option<&ResourceBytes> {
+        if self.resources.contains_key(name) {
+            self.resource_bytes.get(name)
         } else {
-            self.resource_streams
-                .entry(marker.clone())
-                .or_insert((ResourceBytes::from(Vec::new()), 0));
+            self.linked_classes.resource_payload(name)
         }
-        Value::Ref(Some(marker))
+    }
+
+    /// `Class.getResource*` of a [`COMMON_RESOURCE_NAMES`] name on one of the
+    /// running jar's classes, on a NeoForge run. `None` leaves the call to
+    /// [`Self::resource_query`], which counts these names.
+    ///
+    /// FML 12.0.12 (NeoForge 26.3.0.101) gives every mod jar a named module in
+    /// its `ModuleClassLoader`. JDK 25's `Class.getResourceAsStream` on a class
+    /// in a named module skips the loader's search order: a name it cannot
+    /// encapsulate (no valid package: these names' directories are empty or
+    /// `META-INF`) goes to `ClassLoader.findResource(moduleName, name)`, and
+    /// FML's override reads that module's `JarContents` alone
+    /// (`JarFileContents.findFile`, `JarFile.getEntry`). So the answer is the
+    /// jar's own copy, or `null` when the jar has none, whatever other mods
+    /// ship (javap of `java.lang.Class` on Temurin 25.0.5+8 and of
+    /// `loader-12.0.12.jar`). Knot, on Fabric, searches every mod first, so a
+    /// Fabric run still counts.
+    ///
+    /// FML opens the jar with `JarFile.runtimeVersion()`, so a multi-release
+    /// jar's `META-INF/versions/<n>/<name>` can stand for the name: any such
+    /// entry counts. A class the run also links from another jar, an entry the
+    /// jar's bytes were not kept for, and every other name count as before.
+    fn own_module_resource(
+        &mut self,
+        r: &MethodRef,
+        class: &str,
+        name: &str,
+    ) -> Option<Result<Value, NativeError>> {
+        if !COMMON_RESOURCE_NAMES.contains(&name) {
+            return None;
+        }
+        let module = self.own_module.as_ref()?;
+        if !module.classes.contains(class) || self.linked_classes.contains_key(class) {
+            return None;
+        }
+        let versioned = module.entries.iter().any(|entry| {
+            entry
+                .strip_prefix("META-INF/versions/")
+                .and_then(|rest| rest.split_once('/'))
+                .is_some_and(|(_, rest)| rest == name)
+        });
+        if versioned {
+            return None;
+        }
+        if !module.entries.contains(name) {
+            return Some(Ok(Value::Ref(None)));
+        }
+        // The jar ships the name. Answer only from its own copy; when its
+        // bytes were not kept, the call counts (`resource_query`) rather than
+        // reading the host's merged table, where a linked jar may fill it.
+        let (marker, bytes) = module.common.get(name)?;
+        let marker = marker.clone();
+        if r.name.ends_with("AsStream") {
+            let bytes = bytes.clone()?;
+            self.resource_streams.insert(marker.clone(), (bytes, 0));
+        }
+        Some(Ok(Value::Ref(Some(marker))))
+    }
+
+    fn resource_query(&mut self, r: &MethodRef, name: &str) -> Result<Value, NativeError> {
+        // The system class loader is not Knot. Nor can a first-hit table
+        // establish an exhaustive enumeration or an absent classpath name.
+        if !self.resources_complete
+            // The interpreter links dependencies. Knot also searches unrelated
+            // mods and game libraries, which routinely share these names.
+            && (COMMON_RESOURCE_NAMES.contains(&name)
+                || self.linked_classes.uncertain_resources.contains(name)
+                || (self.resources.contains_key(name)
+                    && self.linked_classes.resources.contains_key(name)))
+        {
+            return self.unknown_host_call(r);
+        }
+        if name.starts_with('/') || (r.name.starts_with("getSystem") && !self.resources_complete) {
+            return self.unknown_host_call(r);
+        }
+        if r.name.ends_with("Resources") {
+            return if self.resources_complete {
+                Ok(self.resource_enumeration(name))
+            } else {
+                self.unknown_host_call(r)
+            };
+        }
+        let Some(marker) = self.resource(name).map(str::to_owned) else {
+            return if self.resources_complete {
+                Ok(Value::Ref(None))
+            } else {
+                self.unknown_host_call(r)
+            };
+        };
+        if r.name.ends_with("AsStream") {
+            let Some(bytes) = self.resource_payload(name).cloned() else {
+                return self.unknown_host_call(r);
+            };
+            self.resource_streams.insert(marker.clone(), (bytes, 0));
+        }
+        Ok(Value::Ref(Some(marker)))
     }
 
     /// Seed one deterministic class marker for the bounded
@@ -6271,12 +6537,10 @@ impl StdHost {
         providers
     }
 
-    /// Set the deterministic value returned by `System.currentTimeMillis`.
-    ///
-    /// Native probes must not read the machine clock; callers that need a
-    /// stable non-zero epoch can seed one explicitly for the invocation.
-    pub fn with_current_time_millis(mut self, value: i32) -> Self {
-        self.current_time_millis = value;
+    /// Supply the real epoch milliseconds for a single reading, or a fixed
+    /// clock for tests. This constant does not advance between invocations.
+    pub fn with_current_time_millis(mut self, value: impl Into<i64>) -> Self {
+        self.current_time_millis = Some(value.into());
         self
     }
 
@@ -6309,13 +6573,40 @@ impl StdHost {
         self
     }
 
+    /// Whether `marker` is a `newSetFromMap` set over an `IdentityHashMap`
+    /// of two or more keys, whose iteration order is the keys' identity
+    /// hashes', which no run reproduces. The host still returns the keys in
+    /// insertion order from [`Self::set_from_map_values`]; only
+    /// `random_order` consults this flag.
+    fn set_from_map_order_unknown(&self, marker: &str) -> bool {
+        self.set_from_map_views.get(marker).is_some_and(|map| {
+            map.starts_with("java/util/IdentityHashMap#")
+                && self
+                    .mutable_collections
+                    .get(map)
+                    .is_some_and(|entries| entries.len() > 2)
+        })
+    }
+
+    /// Whether `value` is a `newSetFromMap` set over an `IdentityHashMap`,
+    /// whose members compare by `==`. The host's collection models compare
+    /// by value, so a call that reaches them with such a set (a
+    /// `MethodHandle` on a JDK receiver, which skips the runtime's identity
+    /// model) is counted instead.
+    pub(crate) fn is_identity_set_from_map(&self, value: &Value) -> bool {
+        let Value::Host(handle) = value else {
+            return false;
+        };
+        handle.kind() == HostKind::Collection
+            && self
+                .set_from_map_views
+                .get(handle.key())
+                .is_some_and(|map| map.starts_with("java/util/IdentityHashMap#"))
+    }
+
     /// The elements a host collection holds, as the `Value`s it stored (a
     /// handle keeps its origin, so identity survives the read), or `None` for
     /// a value the host keeps no elements for.
-    /// The marker of the list the host keeps for `marker` itself, as
-    /// [`Self::mutable_values`] reads it (through a synchronized wrapper),
-    /// or `None` for a view (whose values are another list's) and a marker
-    /// with no list.
     fn set_from_map_values(&self, marker: &str) -> Option<Vec<Value>> {
         let map = self.set_from_map_views.get(marker)?;
         let values = self.mutable_collections.get(map)?;
@@ -6329,6 +6620,10 @@ impl StdHost {
         )
     }
 
+    /// The marker of the list the host keeps for `marker` itself, as
+    /// [`Self::mutable_values`] reads it (through a synchronized wrapper),
+    /// or `None` for a view (whose values are another list's) and a marker
+    /// with no list.
     fn direct_collection<'a>(&'a self, marker: &'a str) -> Option<&'a str> {
         let marker = self.synchronized_target(marker);
         (self.view_values(marker).is_none()
@@ -9500,6 +9795,12 @@ impl Host for StdHost {
     }
 
     fn unknown_operand_call(&mut self, r: &MethodRef) -> Result<Value, NativeError> {
+        if matches!(r.owner.as_str(), "java/nio/file/Files" | "java/io/File")
+            && !self.sandbox_paths
+            && !matches!(result_descriptor(&r.descriptor), "V")
+        {
+            return self.missing_launch_value(r);
+        }
         self.unknown_host_call(r)
     }
 
@@ -9736,6 +10037,12 @@ impl Host for StdHost {
         };
         map.split_once('#')
             .is_some_and(|(class, _)| class == "java/util/concurrent/ConcurrentHashMap")
+    }
+
+    fn set_from_map_order_unknown_value(&self, value: &Value) -> bool {
+        matches!(value, Value::Host(handle)
+            if handle.kind() == HostKind::Collection
+                && self.set_from_map_order_unknown(handle.key()))
     }
 
     fn is_set_from_map(&self, value: &Value) -> bool {
@@ -10076,6 +10383,32 @@ impl Host for StdHost {
 
     fn view_copy_kind(&self, marker: &str) -> Option<String> {
         self.view_kinds.get(marker).cloned()
+    }
+
+    fn mark_exact_fastutil_map(&mut self, map: &Value, exact: bool) {
+        if let Some(marker) = expect_ref(map) {
+            if exact {
+                self.exact_fastutil_maps.insert(marker.clone());
+            } else {
+                self.exact_fastutil_maps.remove(marker);
+            }
+        }
+    }
+
+    fn is_exact_fastutil_map(&self, map: &Value) -> bool {
+        expect_ref(map).is_some_and(|marker| self.exact_fastutil_maps.contains(marker))
+    }
+
+    fn note_fastutil_entry_set_iterated(&mut self, set: &Value, iterated: bool) -> bool {
+        let Some(marker) = expect_ref(set) else {
+            return false;
+        };
+        if iterated {
+            !self.iterated_fastutil_entry_sets.insert(marker.clone())
+        } else {
+            self.iterated_fastutil_entry_sets.remove(marker);
+            false
+        }
     }
 
     fn view_copies_of(&self, source: &str) -> Vec<String> {
@@ -10475,6 +10808,18 @@ impl Host for StdHost {
         self.merged_service_providers(service)
     }
 
+    fn initial_line_separator(&self) -> Option<&str> {
+        self.properties.get("line.separator").map(String::as_str)
+    }
+
+    fn initial_file_separator(&self) -> Option<&str> {
+        self.properties.get("file.separator").map(String::as_str)
+    }
+
+    fn sandbox_paths(&self) -> bool {
+        self.sandbox_paths
+    }
+
     fn origin_paths(&mut self, receiver: &Value, path: &str) -> Option<Value> {
         Some(self.cached_unmodifiable_collection(
             receiver,
@@ -10562,6 +10907,10 @@ impl Host for StdHost {
             return None;
         };
         self.map_entries.map_of(handle.key()).map(str::to_owned)
+    }
+
+    fn map_entry_of_fastutil_map(&self, value: &Value) -> bool {
+        self.entry_of_fastutil_map(value)
     }
 
     fn map_entry_is_instance_of(&self, value: &Value, wanted: &str) -> Option<bool> {
@@ -10868,6 +11217,27 @@ impl Host for StdHost {
         }
         if let Some(value) = client_reload::static_field(&r.owner, &r.name, &r.descriptor) {
             return Ok(value);
+        }
+        if r.owner == "java/io/File"
+            && let Some(property) = match r.name.as_str() {
+                "separator" | "separatorChar" => Some("file.separator"),
+                "pathSeparator" | "pathSeparatorChar" => Some("path.separator"),
+                _ => None,
+            }
+        {
+            let Some(first) = self
+                .properties
+                .get(property)
+                .and_then(|s| s.chars().next())
+                .filter(|c| c.len_utf16() == 1)
+            else {
+                return self.missing_launch_value(r);
+            };
+            return Ok(if !r.name.ends_with("Char") {
+                Value::Ref(Some(first.to_string()))
+            } else {
+                Value::Int(first as i32)
+            });
         }
         if let Some(value) = jdk_model::static_field(&r.owner, &r.name) {
             return Ok(value);
@@ -11287,6 +11657,9 @@ impl Host for StdHost {
         if let Some(value) = block_use::static_call(self, r, args) {
             return value;
         }
+        if let Some(value) = datetime_formatter::static_call(self, r, args) {
+            return value;
+        }
         if menu_models::is_menu_class(&r.owner)
             && let Some(value) =
                 menu_models::static_call(&mut self.menu_states, &mut self.next_menu_object, r, args)
@@ -11532,6 +11905,9 @@ impl Host for StdHost {
             return Ok(value);
         }
         match (r.owner.as_str(), r.name.as_str(), r.descriptor.as_str()) {
+            // Installed providers belong to the platform loader. A service
+            // table from mod jars cannot answer this lookup.
+            ("java/util/ServiceLoader", "loadInstalled", _) => self.unknown_host_call(r),
             // ServiceLoader is deterministic only when its provider set is
             // explicitly seeded. Never inspect the host JVM class path.
             //
@@ -11542,12 +11918,18 @@ impl Host for StdHost {
             // an empty one is the JVM's answer, an empty loader. A JDK or game
             // service could have providers the native path never sees, so it
             // is still refused.
-            ("java/util/ServiceLoader", "load" | "loadInstalled", descriptor)
+            ("java/util/ServiceLoader", "load", descriptor)
                 if descriptor.starts_with("(Ljava/lang/Class;") =>
             {
-                let service = host_class::class_name(Self::argument(r, args, 0)?)
-                    .unwrap_or_default()
-                    .replace('.', "/");
+                let Some(service) = host_class::class_name(Self::argument(r, args, 0)?) else {
+                    return self.unknown_host_call(r);
+                };
+                if args.get(1).is_some_and(|loader| {
+                    expect_ref(loader).map(String::as_str) != Some("classloader/bootstrap")
+                }) {
+                    return self.unknown_host_call(r);
+                }
+                let service = service.replace('.', "/");
                 if !self.merged_service_providers(&service).is_empty()
                     || !host_models_class(&service)
                 {
@@ -11558,26 +11940,15 @@ impl Host for StdHost {
                     self.next_iterator = self.next_iterator.saturating_add(1);
                     Ok(loader)
                 } else {
-                    Err(NativeError::Metadata(format!(
-                        "java/util/ServiceLoader has no explicitly seeded providers for {service}; host classpath scanning is disabled"
-                    )))
+                    self.unknown_host_call(r)
                 }
             }
-            ("java/text/NumberFormat", "getIntegerInstance", "()Ljava/text/NumberFormat;") => {
-                Ok(Value::Ref(Some("number-format/integer/US".into())))
-            }
-            (
-                "java/text/NumberFormat",
-                "getIntegerInstance",
-                "(Ljava/util/Locale;)Ljava/text/NumberFormat;",
-            ) => {
-                let locale = Self::argument(r, args, 0)?;
-                if host_jdk_constant::locale_parts(locale) != Some(("en", "US")) {
-                    return Err(NativeError::Metadata(
-                        "java/text/NumberFormat.getIntegerInstance supports only Locale.US".into(),
-                    ));
-                }
-                Ok(Value::Ref(Some("number-format/integer/US".into())))
+            // The factories with a `Locale` are `number_format.rs`'s: a locale it holds is a
+            // format, any other is counted.
+            ("java/text/NumberFormat", _, "(Ljava/util/Locale;)Ljava/text/NumberFormat;")
+                if let Some(answer) = number_format::static_call(self, r, args) =>
+            {
+                answer
             }
             (owner, "get", descriptor)
                 if is_capability_manager_owner(owner) && descriptor.ends_with("Capability;") =>
@@ -11865,12 +12236,8 @@ impl Host for StdHost {
                 }
                 Ok(Value::Ref(Some(format!("enum/{class}/{name}"))))
             }
-            // UUIDs are common in loader metadata, player identity, and
-            // registration diagnostics. Keep them as canonical markers so
-            // equality/string formatting is deterministic without a JVM.
-            ("java/util/UUID", "randomUUID", "()Ljava/util/UUID;") => {
-                Ok(uuid_value(&random_uuid())?)
-            }
+            // RandomState hashes are not Java's SecureRandom source.
+            ("java/util/UUID", "randomUUID", "()Ljava/util/UUID;") => self.unknown_host_call(r),
             ("java/util/UUID", "fromString", "(Ljava/lang/String;)Ljava/util/UUID;") => {
                 // A null name throws a NullPointerException whose helpful message names the
                 // JDK's own code: counted, not answered.
@@ -12586,44 +12953,41 @@ impl Host for StdHost {
                 }
                 Ok(host_jdk_value::uri(text))
             }
-            ("java/lang/System", "getProperty", "(Ljava/lang/String;)Ljava/lang/String;") => {
-                let key = match Self::argument(r, args, 0)? {
-                    Value::Ref(Some(key)) => key,
-                    _ => return Ok(Value::Ref(None)),
-                };
-                Ok(Value::Ref(self.system_property(key)))
-            }
-            // `Boolean.getBoolean(name)`: whether the system property `name`
-            // is `true`, ignoring case; an unset property or null name is
-            // `false` (a plugin's `-Dmod.disable...` switch).
-            ("java/lang/Boolean", "getBoolean", "(Ljava/lang/String;)Z") => {
-                let set = match Self::argument(r, args, 0)? {
-                    Value::Ref(Some(key)) => self
-                        .system_property(key)
-                        .is_some_and(|value| value.eq_ignore_ascii_case("true")),
-                    _ => false,
-                };
-                Ok(Value::Int(set as i32))
-            }
             (
                 "java/lang/System",
                 "getProperty",
-                "(Ljava/lang/String;Ljava/lang/String;)Ljava/lang/String;",
-            ) => {
+                "(Ljava/lang/String;)Ljava/lang/String;"
+                | "(Ljava/lang/String;Ljava/lang/String;)Ljava/lang/String;",
+            )
+            | ("java/lang/Boolean", "getBoolean", "(Ljava/lang/String;)Z") => {
+                let boolean = r.name == "getBoolean";
                 let key = match Self::argument(r, args, 0)? {
-                    Value::Ref(Some(key)) => key,
-                    _ => return Ok(Value::Ref(None)),
+                    Value::Ref(Some(key)) if !key.is_empty() => key,
+                    // Boolean.getBoolean catches both invalid-name exceptions.
+                    _ if boolean => return Ok(Value::Int(0)),
+                    _ => return self.unknown_host_call(r),
                 };
-                let default = match Self::argument(r, args, 1)? {
-                    Value::Ref(value) => value.clone(),
-                    _ => None,
-                };
-                Ok(Value::Ref(self.system_property(key).or(default)))
+                let value = self.system_property(key);
+                if value.is_none() && !self.properties_complete {
+                    return self.missing_launch_value(r);
+                }
+                if boolean {
+                    return Ok(Value::Int(i32::from(
+                        value.is_some_and(|text| text.eq_ignore_ascii_case("true")),
+                    )));
+                }
+                Ok(value.map_or_else(
+                    || args.get(1).cloned().unwrap_or(Value::Ref(None)),
+                    |text| Value::Ref(Some(text)),
+                ))
             }
             // One `Properties` object for the run, holding the properties
             // now (`System.getProperties() == System.getProperties()`). Its
             // class stands in for `Properties`, as the text literal's did.
             ("java/lang/System", "getProperties", "()Ljava/util/Properties;") => {
+                if !self.properties_complete {
+                    return self.missing_launch_value(r);
+                }
                 let values = self
                     .properties
                     .iter()
@@ -12643,16 +13007,22 @@ impl Host for StdHost {
                 ))
             }
             ("java/lang/System", "getenv", "(Ljava/lang/String;)Ljava/lang/String;") => {
-                let key = match Self::argument(r, args, 0)? {
-                    Value::Ref(Some(key)) => key,
-                    _ => return Ok(Value::Ref(None)),
+                let Some(key) = expect_ref(Self::argument(r, args, 0)?) else {
+                    return self.missing_launch_value(r);
                 };
-                Ok(Value::Ref(self.environment.get(key).cloned()))
+                match self.environment.get(key) {
+                    Some(value) => Ok(Value::Ref(Some(value.clone()))),
+                    None if self.environment_complete => Ok(Value::Ref(None)),
+                    None => self.missing_launch_value(r),
+                }
             }
             // `ProcessEnvironment.theUnmodifiableEnvironment`: one
             // `Collections$UnmodifiableMap` for the run, whose mutators
             // throw `UnsupportedOperationException`.
             ("java/lang/System", "getenv", "()Ljava/util/Map;") => {
+                if !self.environment_complete {
+                    return self.missing_launch_value(r);
+                }
                 let values = self
                     .environment
                     .iter()
@@ -12670,55 +13040,43 @@ impl Host for StdHost {
                 ))
             }
             ("java/lang/System", "identityHashCode", "(Ljava/lang/Object;)I") => {
-                let value = Self::argument(r, args, 0)?;
-                if expect_ref(value)
-                    .is_some_and(|marker| crate::runtime::stream_pipeline::is_stream_marker(marker))
-                {
-                    return self.unknown_host_call(r);
+                match Self::argument(r, args, 0)? {
+                    Value::Ref(None) => Ok(Value::Int(0)),
+                    _ => self.missing_launch_value(r),
                 }
-                self.mark_nondeterministic("java-identity-hash");
-                Ok(Value::Int(match value {
-                    Value::Ref(None) => 0,
-                    _ => stable_hash(&value_text(value)),
-                }))
             }
-            ("java/lang/System", "currentTimeMillis", "()J") => {
-                Ok(Value::Long(i64::from(self.current_time_millis)))
+            ("java/lang/System", "currentTimeMillis", "()J") => match self.current_time_millis {
+                Some(millis) => Ok(Value::Long(millis)),
+                None => self.missing_launch_value(r),
+            },
+            // Java permits any monotonic origin, but all mods in one VM
+            // must share it. In particular, creating a host cannot reset it.
+            ("java/lang/System", "nanoTime", "()J") => {
+                static ORIGIN: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
+                Ok(Value::Long(
+                    ORIGIN.get_or_init(Instant::now).elapsed().as_nanos() as i64,
+                ))
             }
-            // Unlike the host-seeded currentTimeMillis, nanoTime has Java’s arbitrary origin.
-            // It is intentionally a real monotonic clock and therefore is not replay-deterministic.
-            ("java/lang/System", "nanoTime", "()J") => Ok(Value::Long(
-                self.nano_time_origin.elapsed().as_nanos() as i64,
-            )),
             ("java/lang/System", "lineSeparator", "()Ljava/lang/String;") => {
-                Ok(Value::Ref(Some("\n".into())))
+                match self.initial_line_separator() {
+                    Some(value) => Ok(Value::Ref(Some(value.to_owned()))),
+                    None => self.missing_launch_value(r),
+                }
             }
             (
                 "java/lang/ClassLoader",
-                "getSystemResource",
-                "(Ljava/lang/String;)Ljava/net/URL;",
-            ) => {
-                let name = expect_string(Self::argument(r, args, 0)?);
-                Ok(Value::Ref(self.resource(name).map(str::to_owned)))
-            }
-            (
-                "java/lang/ClassLoader",
-                "getSystemResourceAsStream",
-                "(Ljava/lang/String;)Ljava/io/InputStream;",
-            ) => {
-                let name = expect_string(Self::argument(r, args, 0)?);
-                Ok(self.resource_stream(name))
-            }
-            (
-                "java/lang/ClassLoader",
-                "getResources" | "getSystemResources",
-                "(Ljava/lang/String;)Ljava/util/Enumeration;",
-            ) => {
-                let name = expect_string(Self::argument(r, args, 0)?);
-                Ok(self.resource_enumeration(name))
-            }
+                "getSystemResource" | "getSystemResourceAsStream" | "getSystemResources",
+                _,
+            ) => match args.first().and_then(expect_ref) {
+                Some(name) => self.resource_query(r, name),
+                None => self.unknown_host_call(r),
+            },
             ("java/lang/Thread", "currentThread", "()Ljava/lang/Thread;") => {
-                Ok(host_jdk::main_thread())
+                Ok(if self.server_thread {
+                    host_jdk::server_thread()
+                } else {
+                    host_jdk::main_thread()
+                })
             }
             (
                 "net/fabricmc/loader/api/FabricLoader",
@@ -12836,6 +13194,12 @@ impl Host for StdHost {
         args: &[Value],
     ) -> Result<Value, NativeError> {
         unknown_observation::check_host(self, r, Some(receiver), args)?;
+        if let Some(value) = datetime_formatter::instance_call(self, r, receiver, args) {
+            return value;
+        }
+        if let Some(value) = number_format::instance_call(self, r, receiver, args) {
+            return value;
+        }
         if !self.placement_contexts.is_empty()
             && let Some(value) = self.placement_context_call(r, receiver)
         {
@@ -12894,6 +13258,23 @@ impl Host for StdHost {
             fabric_version::Call::Other => {}
             fabric_version::Call::Counted => return self.unknown_host_call(r),
             fabric_version::Call::Answer(answer) => return answer,
+        }
+        // The host's collection models compare by value: an identity-backed
+        // `newSetFromMap` set, as receiver or as the collection a bulk call
+        // looks elements up in, is counted for everything but the map's own
+        // `size`/`isEmpty`/`clear` (`jdk_new_set_from_map.rs`).
+        if (self.is_identity_set_from_map(receiver)
+            && !matches!(
+                (r.name.as_str(), r.descriptor.as_str()),
+                ("size", "()I")
+                    | ("isEmpty", "()Z")
+                    | ("clear", "()V")
+                    | ("getClass", "()Ljava/lang/Class;")
+            ))
+            || (matches!(r.name.as_str(), "removeAll" | "retainAll")
+                && args.iter().any(|arg| self.is_identity_set_from_map(arg)))
+        {
+            return self.unknown_host_call(r);
         }
         if r.name == "equals"
             && r.descriptor == "(Ljava/lang/Object;)Z"
@@ -13456,10 +13837,10 @@ impl Host for StdHost {
             // A jar may construct its own thread (a shutdown hook, a worker),
             // or an object of its own `Thread` subclass (#194), keyed by its
             // allocation (`java/lang/Thread#<n>`, `demo/Worker#<n>`); the
-            // main thread is the handle `currentThread` answers
-            // (`host_jdk.rs`), `main` in the parked-thread table.
+            // startup and server handles share the live-thread operations
+            // below, but keep distinct Java identities.
             let marker = match receiver {
-                receiver if host_jdk::is_main_thread(receiver) => "main".to_owned(),
+                receiver if host_jdk::is_dispatch_thread(receiver) => "main".to_owned(),
                 // A thread a jar constructed (`jar_object.rs`).
                 receiver if jar_object::is_object(receiver) => jar_object::object_key(receiver)
                     .unwrap_or_default()
@@ -13498,11 +13879,14 @@ impl Host for StdHost {
                 }
                 // The current thread's; a constructed thread's are its own
                 // (`parked_threads.rs`), counted where not known.
+                // Startup and dedicated-server dispatch run on different
+                // non-daemon threads. Neither a name nor a VM id is seeded.
                 ("getName", "()Ljava/lang/String;") if marker == "main" => {
-                    Ok(Value::Ref(Some("main".into())))
+                    self.unknown_host_call(r)
                 }
                 ("isDaemon", "()Z") if marker == "main" => Ok(Value::Int(0)),
-                ("setDaemon", "(Z)V") if marker == "main" => Ok(Value::Void),
+                // setDaemon on the running thread throws.
+                ("setDaemon", "(Z)V") if marker == "main" => self.unknown_host_call(r),
                 // The bounded runtime has one thread and `<init>` keeps no
                 // `Runnable`, so a started thread's body never runs. That is
                 // not a success to report: the call is counted (and refused
@@ -13516,12 +13900,8 @@ impl Host for StdHost {
                     self.note_thread_parked(&marker);
                     self.unknown_host_call(r)
                 }
-                // Loader diagnostics and IDE detection scan the current
-                // thread's frames. The bounded runtime has no Java stack to
-                // hand out, so the truthful answer is an empty owned array.
-                ("getStackTrace", "()[Ljava/lang/StackTraceElement;") => {
-                    Ok(host_array::shared_empty("[Ljava/lang/StackTraceElement;"))
-                }
+                // The runtime supplies real jar frames. A bare host has none to report.
+                ("getStackTrace", "()[Ljava/lang/StackTraceElement;") => self.unknown_host_call(r),
                 ("getContextClassLoader", "()Ljava/lang/ClassLoader;") => {
                     Ok(Value::Ref(Some("classloader/bootstrap".into())))
                 }
@@ -13538,11 +13918,9 @@ impl Host for StdHost {
                 }
                 ("addShutdownHook", "(Ljava/lang/Thread;)V") => Ok(Value::Void),
                 ("removeShutdownHook", "(Ljava/lang/Thread;)Z") => Ok(Value::Int(1)),
-                // The host's own processor count, which is what the JVM reports
-                // (both honour the process's CPU affinity and cgroup quota).
-                ("availableProcessors", "()I") => Ok(Value::Int(
-                    std::thread::available_parallelism().map_or(1, |n| n.get() as i32),
-                )),
+                // The JVM's effective processor count can differ from Rust's
+                // parallelism estimate (VM flags and container CPU quotas).
+                ("availableProcessors", "()I") => self.missing_launch_value(r),
                 // There is no Java heap to measure: counted, not invented.
                 ("freeMemory" | "totalMemory" | "maxMemory", "()J") => self.unknown_host_call(r),
                 ("gc", "()V") | ("runFinalization", "()V") => Ok(Value::Void),
@@ -13553,14 +13931,8 @@ impl Host for StdHost {
             };
         }
         if r.owner == "java/lang/ClassLoader" {
-            if r.name == "getSystemClassLoader" && r.descriptor == "()Ljava/lang/ClassLoader;" {
-                return Ok(Value::Ref(Some("classloader/bootstrap".into())));
-            }
-            if r.name == "getSystemResourceAsStream"
-                && r.descriptor == "(Ljava/lang/String;)Ljava/io/InputStream;"
-            {
-                let name = expect_string(Self::argument(r, args, 0)?);
-                return Ok(self.resource_stream(name));
+            if r.name.starts_with("getSystem") {
+                return self.unknown_host_call(r);
             }
             let marker = expect_ref(receiver).ok_or_else(|| {
                 NativeError::Metadata("malformed java/lang/ClassLoader marker".into())
@@ -13577,37 +13949,23 @@ impl Host for StdHost {
                         | "(Ljava/lang/String;Z)Ljava/lang/Class;"
                 )
             {
-                let name = expect_string(Self::argument(r, args, 0)?);
-                return self
-                    .class_marker(name)
-                    .map(host_class::class_value)
-                    .ok_or_else(|| {
-                        NativeError::Metadata(format!(
-                            "java/lang/ClassLoader.loadClass {name} was not explicitly seeded; host classpath scanning is disabled"
-                        ))
-                    });
+                return match args
+                    .first()
+                    .and_then(expect_ref)
+                    .and_then(|name| self.class_marker(name))
+                {
+                    Some(class) => Ok(host_class::class_value(class)),
+                    None => self.unknown_host_call(r),
+                };
             }
-            if matches!(r.name.as_str(), "getResource" | "getResourceAsStream")
-                && r.descriptor == "(Ljava/lang/String;)Ljava/lang/Object;"
-            {
-                let name = expect_string(Self::argument(r, args, 0)?);
-                return Ok(Value::Ref(self.resource(name).map(str::to_owned)));
-            }
-            if r.name == "getResource" && r.descriptor == "(Ljava/lang/String;)Ljava/net/URL;" {
-                let name = expect_string(Self::argument(r, args, 0)?);
-                return Ok(Value::Ref(self.resource(name).map(str::to_owned)));
-            }
-            if r.name == "getResourceAsStream"
-                && r.descriptor == "(Ljava/lang/String;)Ljava/io/InputStream;"
-            {
-                let name = expect_string(Self::argument(r, args, 0)?);
-                return Ok(self.resource_stream(name));
-            }
-            if r.name == "getResources"
-                && r.descriptor == "(Ljava/lang/String;)Ljava/util/Enumeration;"
-            {
-                let name = expect_string(Self::argument(r, args, 0)?);
-                return Ok(self.resource_enumeration(name));
+            if matches!(
+                r.name.as_str(),
+                "getResource" | "getResourceAsStream" | "getResources"
+            ) {
+                return match args.first().and_then(expect_ref) {
+                    Some(name) => self.resource_query(r, name),
+                    None => self.unknown_host_call(r),
+                };
             }
         }
         if (r.owner == "java/io/InputStream" || r.owner == "java/io/ByteArrayInputStream")
@@ -13669,29 +14027,6 @@ impl Host for StdHost {
                 ))),
             };
         }
-        if r.owner == "java/text/NumberFormat"
-            && r.name == "format"
-            && matches!(
-                r.descriptor.as_str(),
-                "(I)Ljava/lang/String;" | "(J)Ljava/lang/String;"
-            )
-        {
-            let marker = expect_ref(receiver)
-                .ok_or_else(|| NativeError::Metadata("malformed NumberFormat marker".into()))?;
-            if marker != "number-format/integer/US" {
-                return Err(NativeError::Metadata(
-                    "unsupported NumberFormat marker".into(),
-                ));
-            }
-            // `format(long)` takes a `long` (`d2l` before the call); the
-            // `int` overload widens.
-            let value = if r.descriptor == "(J)Ljava/lang/String;" {
-                expect_long(r, Self::argument(r, args, 0)?)?
-            } else {
-                i64::from(expect_int(r, Self::argument(r, args, 0)?)?)
-            };
-            return Ok(Value::Ref(Some(format_integer_us(value))));
-        }
         // `equals`/`hashCode` are the kind's row (`host_jdk_constant.rs`).
         if r.owner == "java/util/Locale" && !matches!(r.name.as_str(), "equals" | "hashCode") {
             // A `Locale` constant (`host_jdk_constant.rs`): its language and country.
@@ -13748,7 +14083,11 @@ impl Host for StdHost {
         if r.owner == "java/lang/reflect/Method"
             && let Some(method) = host_reflect::method_of(receiver)
         {
+            // A lookup that could not tell whether the method exists made a
+            // handle Java may never have made (`NoSuchMethodException`): it
+            // answers nothing, the call is counted.
             match (r.name.as_str(), r.descriptor.as_str(), method.descriptor) {
+                _ if method.unsettled => {}
                 ("getName", "()Ljava/lang/String;", _) => return Ok(Value::Ref(Some(method.name))),
                 ("getParameterCount", "()I", Some(descriptor)) => {
                     return Ok(Value::Int(arg_count(&descriptor) as i32));
@@ -14125,8 +14464,11 @@ impl Host for StdHost {
                     self.mutable_collections
                         .entry(marker.to_owned())
                         .or_default();
-                    if matches!(owner, "java/util/ArrayList" | "java/util/Vector") {
-                        let vector = owner == "java/util/Vector";
+                    if matches!(
+                        owner,
+                        "java/util/ArrayList" | "java/util/Vector" | "java/util/Stack"
+                    ) {
+                        let vector = owner != "java/util/ArrayList";
                         let capacity = if descriptor == "()V" {
                             if vector { 10 } else { 0 }
                         } else if descriptor == "(I)V" {
@@ -14384,6 +14726,9 @@ impl Host for StdHost {
                 }
                 (owner, "remove", "(I)Ljava/lang/Object;") if is_list_like_owner(owner) => {
                     let at = expect_int(r, Self::argument(r, args, 0)?)?;
+                    if let Some(out) = self.vector_remove_out_of_range(r, marker, at) {
+                        return out;
+                    }
                     let cow_sub = self.is_cow_sub_list_marker(marker);
                     let values = self
                         .mutable_collections
@@ -15083,7 +15428,10 @@ impl Host for StdHost {
                     .and_then(|source| source.strip_prefix("map-entry/"))
                     .and_then(|source| self.view_copy_source(source))
                     .or(fallback_map)
-                    && let Some((key, _)) = self.map_entry_now(&last)
+                    && let Some(key) = self
+                        .map_entry_now(&last)
+                        .map(|(key, _)| key)
+                        .or_else(|| self.fastutil_entry_key(&last, &map))
                 {
                     let Some(mut values) = self.mutable_collections.get(&map).cloned() else {
                         return self.unknown_host_call(r);
@@ -15176,9 +15524,17 @@ impl Host for StdHost {
                     _ => self.unknown_host_call(r),
                 }
             }
-            ("java/nio/file/Path", "toAbsolutePath", "()Ljava/nio/file/Path;") => Ok(path_value(
-                &host_path::sandbox_absolute(path_text(receiver)),
-            )),
+            ("java/nio/file/Path", "toAbsolutePath", "()Ljava/nio/file/Path;") => {
+                if path_text(receiver).starts_with('/') {
+                    Ok(receiver.clone())
+                } else if self.sandbox_paths {
+                    Ok(path_value(&host_path::sandbox_absolute(path_text(
+                        receiver,
+                    ))))
+                } else {
+                    self.unknown_host_call(r)
+                }
+            }
             ("java/nio/file/Path", "normalize", "()Ljava/nio/file/Path;") => {
                 let path = path_text(receiver);
                 let abs = path.starts_with('/');
@@ -15321,23 +15677,50 @@ impl Host for StdHost {
                         .to_owned(),
                 )))
             }
-            // The probe runs on one host class loader. Answering its marker is
-            // what lets a jar's own `Class.getResourceAsStream` reach the
-            // resources `seed_host` copied from the jar.
             ("java/lang/Class", "getClassLoader", "()Ljava/lang/ClassLoader;") => {
-                Ok(Value::Ref(Some("classloader/bootstrap".into())))
+                let Some(class) = host_class::class_name(receiver) else {
+                    return self.unknown_host_call(r);
+                };
+                let array = host_class::array_element(class);
+                let element = array.as_ref().map_or(class, |(_, name)| name.as_str());
+                if host_class::is_primitive(element) || element.starts_with("java/lang/") {
+                    Ok(Value::Ref(None))
+                } else if jdk_closure::in_jdk_package(element)
+                    // LoaderLibrary entries are supplied by the parent loader.
+                    // A Knot handle would also expose mod resources through it.
+                    || ["net/fabricmc/loader/", "net/fabricmc/api/", "org/spongepowered/asm/",
+                        "org/objectweb/asm/", "org/apache/logging/", "org/slf4j/", "com/llamalad7/mixinextras/"]
+                        .iter().any(|prefix| element.starts_with(prefix))
+                {
+                    self.unknown_host_call(r)
+                } else {
+                    // Knot, shared with the dispatch thread's context loader.
+                    Ok(Value::Ref(Some("classloader/bootstrap".into())))
+                }
             }
-            ("java/lang/Class", "getResource", "(Ljava/lang/String;)Ljava/net/URL;") => {
-                let name = expect_string(Self::argument(r, args, 0)?);
-                Ok(Value::Ref(self.resource(name).map(str::to_owned)))
-            }
-            (
-                "java/lang/Class",
-                "getResourceAsStream",
-                "(Ljava/lang/String;)Ljava/io/InputStream;",
-            ) => {
-                let name = expect_string(Self::argument(r, args, 0)?);
-                Ok(self.resource_stream(name))
+            ("java/lang/Class", "getResource" | "getResourceAsStream", _) => {
+                let Some(name) = args.first().and_then(expect_ref) else {
+                    return self.unknown_host_call(r);
+                };
+                let Some(class) = host_class::class_name(receiver) else {
+                    return self.unknown_host_call(r);
+                };
+                if class.starts_with('[')
+                    || jdk_closure::in_jdk_package(class)
+                    || host_class::is_primitive(class)
+                {
+                    return self.unknown_host_call(r);
+                }
+                if let Some(absolute) = name.strip_prefix('/') {
+                    if let Some(answer) = self.own_module_resource(r, class, absolute) {
+                        return answer;
+                    }
+                    self.resource_query(r, absolute)
+                } else if let Some((package, _)) = class.rsplit_once('/') {
+                    self.resource_query(r, &format!("{package}/{name}"))
+                } else {
+                    self.resource_query(r, name)
+                }
             }
             ("java/lang/Class", "isPrimitive", "()Z") => {
                 Ok(Value::Int(class_is_primitive(receiver) as i32))
@@ -17058,14 +17441,30 @@ impl Host for StdHost {
                 "findPath",
                 "(Ljava/lang/String;)Ljava/util/Optional;",
             ) => {
-                // A loader container resolves a resource path inside its own
-                // jar; the host already holds those bytes, so a present entry
-                // answers the path and a missing one answers an empty
-                // Optional, exactly as `ModContainer.findPath` does.
-                let name = expect_string(Self::argument(r, args, 0)?);
-                Ok(self.resource(name).map_or_else(empty_optional, |_| {
-                    optional_wrap(Value::Ref(Some(name.to_owned())))
-                }))
+                let Some(entries) = &self.sandbox_jar_entries else {
+                    return self.unknown_host_call(r);
+                };
+                let Some(id) = host_fabric_loader::container_id(receiver) else {
+                    return self.unknown_host_call(r);
+                };
+                let Some(name) = expect_ref(Self::argument(r, args, 0)?) else {
+                    return self.unknown_host_call(r);
+                };
+                let name = name.trim_start_matches('/');
+                if self.own_mod_id.as_ref() != Some(&id)
+                    || name.split('/').any(|part| matches!(part, "" | "." | ".."))
+                    || name.contains(['\\', '\0'])
+                {
+                    return self.unknown_host_call(r);
+                }
+                if entries.contains(name) {
+                    return Ok(optional_wrap(Value::Host(HostRef::new(
+                        HostKind::ZipEntryPath,
+                        format!("/{name}"),
+                    ))));
+                }
+                // The file table omits directories and ordinary class files.
+                self.unknown_host_call(r)
             }
             (
                 "net/fabricmc/loader/api/FabricLoader",
@@ -17129,6 +17528,11 @@ impl Host for StdHost {
                 }
                 Ok(self.fresh_list(values))
             }
+            (
+                "net/fabricmc/loader/api/FabricLoader",
+                "getGameDir" | "getConfigDir" | "getModsDir",
+                "()Ljava/nio/file/Path;",
+            ) if !self.sandbox_paths => self.unknown_host_call(r),
             ("net/fabricmc/loader/api/FabricLoader", "getGameDir", "()Ljava/nio/file/Path;") => {
                 Ok(path_value("/horizon/game"))
             }
@@ -17235,7 +17639,14 @@ impl Host for StdHost {
                 // Fabric Loader's own origin for a jar container is a `PATH`
                 // origin over the container's root (`mod_origin.rs`).
                 let id = host_fabric_loader::container_id(receiver).unwrap_or_default();
-                Ok(self.fabric_origin(&id))
+                let origin = self.fabric_origin(&id);
+                if !self.sandbox_paths
+                    && host_fabric_loader::origin_parts(&origin)
+                        .is_some_and(|(kind, _)| kind == "path")
+                {
+                    return self.unknown_host_call(r);
+                }
+                Ok(origin)
             }
             (
                 "net/fabricmc/loader/api/ModContainer",
@@ -17243,6 +17654,9 @@ impl Host for StdHost {
                 // Fabric Loader declares `List<Path> getRootPaths()`.
                 "()Ljava/util/List;" | "()Ljava/util/Collection;",
             ) if host_fabric_loader::container_id(receiver).is_some() => {
+                if !self.sandbox_paths {
+                    return self.unknown_host_call(r);
+                }
                 // The container keeps its root paths: one list per container.
                 let id = host_fabric_loader::container_id(receiver).unwrap_or_default();
                 let roots = vec![path_value(&format!("/horizon/mods/{id}"))];
@@ -17256,11 +17670,9 @@ impl Host for StdHost {
             // The metadata of a mod with no `fabric.mod.json` and no built-in
             // model (`fabric_mods.rs` answers the rest): its id, and the
             // version the run's mod list has for it.
-            (
-                "net/fabricmc/loader/api/metadata/ModMetadata",
-                "getId" | "getName",
-                "()Ljava/lang/String;",
-            ) if host_fabric_loader::metadata_id(receiver).is_some() => {
+            ("net/fabricmc/loader/api/metadata/ModMetadata", "getId", "()Ljava/lang/String;")
+                if host_fabric_loader::metadata_id(receiver).is_some() =>
+            {
                 Ok(Value::Ref(host_fabric_loader::metadata_id(receiver)))
             }
             (
@@ -17269,26 +17681,25 @@ impl Host for StdHost {
                 "()Lnet/fabricmc/loader/api/Version;",
             ) if host_fabric_loader::metadata_id(receiver).is_some() => {
                 let id = host_fabric_loader::metadata_id(receiver).unwrap_or_default();
-                // A `Version` is a `SemanticVersion` handle for a text the oracle shows
-                // (`fabric_version.rs`); any other text (and a mod the run's list does not
-                // name) is counted, never a plain `String`.
-                match self
-                    .mods
-                    .get(&id)
-                    .and_then(|version| fabric_version::version_value(version))
-                {
+                // A `Version` is a `SemanticVersion` handle for a text `fabric_version.rs`
+                // `parse` accepts; any other text (and a mod the run's list does not name) is
+                // counted, never a plain `String`.
+                match self.mods.get(&id).and_then(|version| {
+                    if id == "minecraft" {
+                        fabric_version::game_version_value(version)
+                    } else {
+                        fabric_version::version_value(version)
+                    }
+                }) {
                     Some(value) => Ok(value),
                     None => self.unknown_host_call(r),
                 }
             }
-            ("net/fabricmc/loader/api/metadata/ModMetadata", "getType", "()Ljava/lang/String;") => {
-                Ok(Value::Ref(Some("release".into())))
-            }
             (
                 "net/fabricmc/loader/api/metadata/ModMetadata",
-                "getDescription",
+                "getName" | "getType" | "getDescription",
                 "()Ljava/lang/String;",
-            ) => Ok(Value::Ref(Some(String::new()))),
+            ) => self.unknown_host_call(r),
             // Metadata handles without a recorded V1 document are the
             // bounded opaque-loader fallback. Keep the old per-receiver
             // collection identity for this unknown path; V0 and builtin
@@ -17302,7 +17713,7 @@ impl Host for StdHost {
                 "net/fabricmc/loader/api/metadata/ModMetadata",
                 "getIconPath",
                 "(I)Ljava/util/Optional;",
-            ) => Ok(empty_optional()),
+            ) => self.unknown_host_call(r),
             (
                 "net/fabricmc/loader/api/metadata/ModMetadata",
                 "getDependencies",
@@ -18342,39 +18753,6 @@ fn long_or_overflow(value: i128) -> Result<Value, NativeError> {
 
 fn saturating_long(value: i128) -> Value {
     Value::Long(value.clamp(i64::MIN as i128, i64::MAX as i128) as i64)
-}
-
-/// A version-4 UUID's text, from 122 random bits.
-///
-/// The bits come from `std`'s `RandomState`, whose keys are seeded from the
-/// operating system's RNG, hashed with the time and a process-wide counter,
-/// so every call answers a distinct UUID, as `UUID.randomUUID` does.
-fn random_uuid() -> String {
-    use std::hash::{BuildHasher, Hasher};
-    static COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-    let count = COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    let now = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |time| time.as_nanos());
-    let half = |salt: u64| {
-        let mut hasher = std::collections::hash_map::RandomState::new().build_hasher();
-        hasher.write_u64(salt);
-        hasher.write_u64(count);
-        hasher.write_u128(now);
-        hasher.finish()
-    };
-    let bits = (u128::from(half(1)) << 64) | u128::from(half(2));
-    // Version 4 in bits 76..80, the IETF variant (`10`) in bits 62..64.
-    let bits = (bits & !(0xF << 76) & !(0b11 << 62)) | (0x4 << 76) | (0b10 << 62);
-    let hex = format!("{bits:032x}");
-    format!(
-        "{}-{}-{}-{}-{}",
-        &hex[0..8],
-        &hex[8..12],
-        &hex[12..16],
-        &hex[16..20],
-        &hex[20..32]
-    )
 }
 
 fn uuid_value(text: &str) -> Result<Value, NativeError> {
@@ -19434,6 +19812,12 @@ impl host_ref::Nested for HostNested<'_> {
     fn map_entry_parts(&mut self, value: &Value) -> Option<(Value, Value)> {
         self.0.as_deref()?.map_entry_now(value)
     }
+
+    fn is_fastutil_entry(&mut self, value: &Value) -> bool {
+        self.0
+            .as_deref()
+            .is_some_and(|host| host.entry_of_fastutil_map(value))
+    }
 }
 
 impl StdHost {
@@ -19880,23 +20264,6 @@ fn expect_float(r: &MethodRef, value: &Value) -> Result<f64, NativeError> {
             r.owner, r.name
         ))
     })
-}
-
-fn format_integer_us(value: i64) -> String {
-    let negative = value < 0;
-    let digits = value.unsigned_abs().to_string();
-    let mut grouped = String::with_capacity(digits.len() + digits.len() / 3);
-    for (index, ch) in digits.chars().enumerate() {
-        if index != 0 && (digits.len() - index).is_multiple_of(3) {
-            grouped.push(',');
-        }
-        grouped.push(ch);
-    }
-    if negative {
-        format!("-{grouped}")
-    } else {
-        grouped
-    }
 }
 
 /// `Double.toString(value)`, exactly as Java 25 prints it (`jdk_float_text.rs`).
@@ -23037,6 +23404,9 @@ pub struct LinkedClassTable {
     /// Each linked jar's resources by name, with the marker the host answers
     /// for them (`linked_resources.rs`).
     resources: BTreeMap<String, (String, ResourceBytes)>,
+    /// A linked source has no retained bytes, or more than one source
+    /// supplies this name. Link order does not establish Knot search order.
+    uncertain_resources: BTreeSet<String>,
     /// Per-jar `data/` resource layers with Fabric metadata for datapack recipe/tag ordering.
     data_layers: Vec<pack_order::JarDataLayer>,
     /// Per-linked-jar Mixin configs, config sides, cached config plugins, and declared
@@ -26392,6 +26762,27 @@ impl NativeJar {
         }
         host = host.with_run_loader(self.run_loader());
         host.own_loader_classes = self.loader_namespace_classes();
+        // FML 12 (NeoForge 26.3) loads a jar with `neoforge.mods.toml` as a
+        // mod, in its own named module (`own_module_resource`).
+        host.own_module = (self.run_loader() == class_precedence::RunLoader::NeoForge
+            && self.resources.contains_key("META-INF/neoforge.mods.toml"))
+        .then(|| {
+            Arc::new(OwnModule {
+                classes: self.classes.keys().cloned().collect(),
+                entries: self.resources.keys().cloned().collect(),
+                common: COMMON_RESOURCE_NAMES
+                    .iter()
+                    .filter_map(|name| {
+                        let marker = self.resources.get(*name)?;
+                        let bytes = self.resource_bytes.get(*name).cloned();
+                        Some(((*name).to_owned(), (marker.clone(), bytes)))
+                    })
+                    .collect(),
+            })
+        });
+        host.sandbox_jar_entries = host
+            .sandbox_paths
+            .then(|| self.resources.keys().cloned().collect());
         host.own_mod_id = self.fabric_id.clone().or_else(|| self.neoforge_id.clone());
         if let Some(id) = self.fabric_id.as_deref().or(self.neoforge_id.as_deref()) {
             let version = self
@@ -31321,7 +31712,9 @@ impl<H: Host> Runtime<'_, H> {
             // `it::next`/`e::nextElement` bound to a host iterator or enumeration: its cursor,
             // fail-fast guard and enumeration model are the chain's (`iteration_guard.rs`,
             // `host_iterator.rs`), so the call runs through it as a direct call does.
-            if host_iterator::marker(&receiver).is_some() {
+            if host_iterator::marker(&receiver).is_some()
+                || stream_pipeline::stream_iterator::is_handle(&receiver)
+            {
                 return self
                     .call_virtual(
                         jdk_call::Site::Interface,
@@ -31880,6 +32273,17 @@ impl<H: Host> Runtime<'_, H> {
         }
         if opaque_argument {
             self.host.note_unknown_values();
+            // An opaque primitive cannot be converted, boxed or consumed by
+            // a host call, even one returning a reference (String.valueOf).
+            // Jar bodies above may still forward or discard it untouched.
+            for arg in args {
+                if is_unknown_value(arg)
+                    && let Some(call) = unknown_value_call(arg)
+                    && !result_descriptor(&call.descriptor).starts_with(['L', '['])
+                {
+                    return Err(NativeError::UnknownValueUsed { call });
+                }
+            }
         }
         unknown_observation::check(&mut *self.host, r, receiver, args)?;
         self.check_unknown_array_observation(r, receiver, args)?;
@@ -31897,6 +32301,11 @@ impl<H: Host> Runtime<'_, H> {
         {
             refuse_unknown_values(args)?;
         }
+        // A number format on a call counted without being run may have been changed by it.
+        if let Some(receiver) = receiver {
+            number_format::note_counted_call(std::slice::from_ref(receiver));
+        }
+        number_format::note_counted_call(args);
         self.calls += 1;
         self.host.unknown_operand_call(r)?;
         if matches!(
@@ -31991,6 +32400,10 @@ impl<H: Host> Runtime<'_, H> {
         unknown_args: &[Value],
         result: Result<Value, NativeError>,
     ) -> Result<Value, NativeError> {
+        // A number format handed to a call no model answered may have been changed by it.
+        if self.host.counted_unknown_calls() != before {
+            number_format::note_counted_call(unknown_args);
+        }
         let result = result?;
         if is_unknown_value(&result) {
             return Ok(result);
@@ -33209,6 +33622,12 @@ impl<H: Host> Runtime<'_, H> {
             {
                 return self.host.unknown_operand_call(r).map(Some);
             }
+            // A fastutil entry object (`new BasicEntry<>(k, v)`) is equal to any entry with its
+            // key and value, not only to itself: counted, never a marker comparison.
+            if jar_object::object_class(receiver).is_some_and(object_methods::fastutil_entry_class)
+            {
+                return self.host.unknown_operand_call(r).map(Some);
+            }
             return Ok(Some(Value::Int(
                 (value_marker(receiver) == value_marker(other)) as i32,
             )));
@@ -33605,7 +34024,9 @@ impl<H: Host> Runtime<'_, H> {
                     host_reflect::MethodLookup::Unknown => {}
                 }
             }
-            return Ok(Some(self.reflected_method(
+            // The lookup could not settle the declaring class: `class` is only
+            // the class it was asked on.
+            return Ok(Some(self.reflected_method_unsettled(
                 class,
                 name,
                 descriptor.as_deref(),
@@ -34704,6 +35125,16 @@ impl<H: Host> Runtime<'_, H> {
         Some(host_path::sandbox_canonical(text))
     }
 
+    /// FileOutputStream and the file-opening writers fail on directories or
+    /// missing parents. Count the FileNotFoundException path because its
+    /// diagnostic includes the operating system's error message.
+    fn can_open_output_file(&mut self, path: &str) -> bool {
+        self.file_kind(path) != file_attributes::FileKind::Directory
+            && path.rsplit_once('/').is_some_and(|(parent, _)| {
+                parent.is_empty() || self.file_kind(parent) == file_attributes::FileKind::Directory
+            })
+    }
+
     /// The path of a `java.io.File` object, as `UnixFileSystem.normalize`
     /// kept it.
     pub(crate) fn file_path(&self, value: &Value) -> Option<&str> {
@@ -34763,6 +35194,50 @@ impl<H: Host> Runtime<'_, H> {
         if let Some(key) = self.io_sink_key(marker) {
             self.io_writer_charsets.insert(key, charset);
         }
+    }
+
+    /// The charset `PrintWriter(String|File, String csn)` writes in, from
+    /// JDK 25's `toCharset(csn)`: `Objects.requireNonNull(csn, "charsetName")`,
+    /// then `Charset.forName(csn)`, whose `IllegalCharsetNameException` or
+    /// `UnsupportedCharsetException` becomes `UnsupportedEncodingException(csn)`.
+    /// A name the model resolves answers its canonical charset. A name that
+    /// breaks `Charset.checkName`'s syntax names no charset on any JVM, so it
+    /// throws. `Ok(None)` (the caller counts) for every other name: JDK 25
+    /// supports many more charsets than the model knows (`windows-1252`
+    /// opens), so a legal unknown name may or may not open, and an opaque
+    /// name is unknown text.
+    fn print_writer_charset_name(
+        &self,
+        csn: Option<&Value>,
+    ) -> Result<Option<&'static str>, NativeError> {
+        let name = match csn {
+            Some(Value::Ref(None)) => {
+                return Err(NativeError::UncaughtException {
+                    class: "java/lang/NullPointerException".into(),
+                    message: Some("charsetName".into()),
+                    frame: None,
+                });
+            }
+            Some(value @ Value::Ref(Some(name))) if !self.is_counted_string(value) => name,
+            _ => return Ok(None),
+        };
+        if let Some(canonical) = jdk_model::canonical_charset(name) {
+            return Ok(Some(canonical));
+        }
+        // `Charset.checkName`: ASCII letters and digits anywhere, and `-`,
+        // `+`, `:`, `_` and `.` after the first char; never empty.
+        let legal = !name.is_empty()
+            && name.chars().enumerate().all(|(i, c)| {
+                c.is_ascii_alphanumeric() || (i > 0 && matches!(c, '-' | '+' | ':' | '_' | '.'))
+            });
+        if legal {
+            return Ok(None);
+        }
+        Err(NativeError::UncaughtException {
+            class: "java/io/UnsupportedEncodingException".into(),
+            message: Some(name.clone()),
+            frame: None,
+        })
     }
 
     fn encode_io_text(text: &str, charset: &str) -> Option<Vec<u8>> {
@@ -35107,15 +35582,6 @@ impl<H: Host> Runtime<'_, H> {
                 .map(|bytes| String::from_utf8_lossy(bytes).into_owned())
         }) else {
             if !required {
-                // `Files.newBufferedReader` over a path the invocation never
-                // wrote reads the jar resource `Files.exists` already answers
-                // for that name; any other path is the JDK's
-                // `NoSuchFileException`, which a config bootstrap catches to
-                // write its defaults (moderner_beta's `loadConfig`).
-                if let Some(text) = library_dispatch::resource_text(&mut *self.host, path) {
-                    self.string_readers.insert(marker.to_owned(), text);
-                    return Ok(());
-                }
                 return Err(NativeError::UncaughtException {
                     class: "java/nio/file/NoSuchFileException".into(),
                     message: Some(host_path::sandbox_display(path)),
@@ -35274,6 +35740,7 @@ impl<H: Host> Runtime<'_, H> {
                 if r.name == "<init>" {
                     // `UnixFileSystem.normalize`, and `resolve` against a
                     // parent (an empty one is `/`), as JDK 25's constructors.
+                    // `resolve` drops a child that is empty or only `/` (#755).
                     let normal = |value: Option<&Value>| expect_ref(value?).map(|t| unix_normal(t));
                     let path = match r.descriptor.as_str() {
                         "(Ljava/lang/String;)V" => normal(args.first()),
@@ -35294,7 +35761,7 @@ impl<H: Host> Runtime<'_, H> {
                                 };
                                 let parent = if parent.is_empty() { "/" } else { parent };
                                 match (parent, child.as_str()) {
-                                    (parent, "") => parent.to_owned(),
+                                    (parent, "" | "/") => parent.to_owned(),
                                     ("/", child) => format!("/{}", child.trim_start_matches('/')),
                                     (parent, child) if child.starts_with('/') => {
                                         format!("{parent}{child}")
@@ -35327,29 +35794,33 @@ impl<H: Host> Runtime<'_, H> {
                         || self.io_files.get(&path).map_or(0, String::len) as i64,
                         |bytes| bytes.len() as i64,
                     )),
-                    ("getName", "()Ljava/lang/String;") => Value::Ref(Some(
-                        display_path
-                            .rsplit('/')
-                            .next()
-                            .unwrap_or(&display_path)
-                            .to_owned(),
-                    )),
-                    ("getParent", "()Ljava/lang/String;") => Value::Ref(
-                        display_path
-                            .rsplit_once('/')
-                            .map(|(parent, _)| parent.to_owned())
-                            .filter(|parent| !parent.is_empty()),
-                    ),
-                    ("getParentFile", "()Ljava/io/File;") => {
-                        match display_path.rsplit_once('/').map(|(parent, _)| parent) {
-                            Some(parent) if !parent.is_empty() => {
-                                let value = self.new_object("java/io/File");
-                                if let Some(marker) = expect_ref(&value) {
-                                    self.io_paths.insert(marker.to_owned(), parent.to_owned());
+                    // JDK 25 splits these three on `File.separatorChar`, the
+                    // launch's `file.separator`; an undeclared one counts.
+                    ("getName", "()Ljava/lang/String;")
+                    | ("getParent", "()Ljava/lang/String;")
+                    | ("getParentFile", "()Ljava/io/File;") => {
+                        let Some(separator) = self
+                            .host
+                            .initial_file_separator()
+                            .and_then(|s| s.chars().next())
+                            .filter(|c| c.len_utf16() == 1)
+                        else {
+                            return self.counted_unknown(r).map(Some);
+                        };
+                        let (name, parent) = file_name_and_parent(&display_path, separator);
+                        match r.name.as_str() {
+                            "getName" => Value::Ref(Some(name.to_owned())),
+                            "getParent" => Value::Ref(parent.map(str::to_owned)),
+                            _ => match parent {
+                                Some(parent) => {
+                                    let value = self.new_object("java/io/File");
+                                    if let Some(marker) = expect_ref(&value) {
+                                        self.io_paths.insert(marker.to_owned(), parent.to_owned());
+                                    }
+                                    value
                                 }
-                                value
-                            }
-                            _ => Value::Ref(None),
+                                None => Value::Ref(None),
+                            },
                         }
                     }
                     ("toPath", "()Ljava/nio/file/Path;") => {
@@ -35384,6 +35855,11 @@ impl<H: Host> Runtime<'_, H> {
                     ("getPath" | "toString", "()Ljava/lang/String;") => {
                         Value::Ref(Some(display_path))
                     }
+                    ("getAbsolutePath" | "getCanonicalPath", "()Ljava/lang/String;")
+                        if !display_path.starts_with('/') && !self.host.sandbox_paths() =>
+                    {
+                        return self.host.unknown_operand_call(r).map(Some);
+                    }
                     ("getAbsolutePath", "()Ljava/lang/String;") => {
                         Value::Ref(Some(host_path::sandbox_absolute(&display_path)))
                     }
@@ -35414,10 +35890,8 @@ impl<H: Host> Runtime<'_, H> {
                     return Ok(None);
                 };
                 let path = host_path::sandbox_canonical(&display_path);
-                let seeded_text =
-                    library_dispatch::resource_text(self.host, path.trim_start_matches('/'));
-                let present = self.io_files.contains_key(&path) || seeded_text.is_some();
-                let is_dir = self.io_dirs.contains(&path) || path == "/horizon/game";
+                let present = self.io_files.contains_key(&path);
+                let is_dir = self.io_dirs.contains(&path) || path == host_path::SANDBOX_CWD;
                 if args
                     .first()
                     .is_some_and(|value| matches!(value, Value::Ref(None)))
@@ -35533,17 +36007,13 @@ impl<H: Host> Runtime<'_, H> {
                         }
                         match self.io_files.get(&path) {
                             Some(text) => Value::Ref(Some(text.clone())),
-                            None => match seeded_text {
-                                Some(text) => Value::Ref(Some(text)),
-                                None if path.starts_with("/horizon/") => {
-                                    return Err(NativeError::UncaughtException {
-                                        class: "java/nio/file/NoSuchFileException".into(),
-                                        message: Some(display_path.clone()),
-                                        frame: None,
-                                    });
-                                }
-                                None => return Ok(None),
-                            },
+                            None => {
+                                return Err(NativeError::UncaughtException {
+                                    class: "java/nio/file/NoSuchFileException".into(),
+                                    message: Some(display_path.clone()),
+                                    frame: None,
+                                });
+                            }
                         }
                     }
                     ("writeString", descriptor)
@@ -35777,8 +36247,38 @@ impl<H: Host> Runtime<'_, H> {
                         self.io_open_writer(&marker, path, false)?;
                     }
                 } else {
-                    let path = args.first().and_then(|value| self.io_path_of(value));
-                    self.io_open_writer(&marker, path, !appending)?;
+                    if !(r.descriptor.starts_with("(Ljava/io/File;")
+                        || r.descriptor.starts_with("(Ljava/lang/String;"))
+                    {
+                        return self.host.unknown_operand_call(r).map(Some);
+                    }
+                    // `PrintWriter(String|File, String csn)` resolves the name
+                    // (`toCharset(csn)`) before it opens the file.
+                    let named = if r.owner == "java/io/PrintWriter"
+                        && r.descriptor.ends_with(";Ljava/lang/String;)V")
+                    {
+                        match self.print_writer_charset_name(args.get(1))? {
+                            Some(canonical) => Some(canonical),
+                            None => return self.host.unknown_operand_call(r).map(Some),
+                        }
+                    } else {
+                        None
+                    };
+                    let Some(path) = args.first().and_then(|value| self.io_path_of(value)) else {
+                        return self.host.unknown_operand_call(r).map(Some);
+                    };
+                    if !self.can_open_output_file(&path) {
+                        return self.host.unknown_operand_call(r).map(Some);
+                    }
+                    self.io_open_writer(&marker, Some(path), !appending)?;
+                    if let Some(canonical) = named {
+                        // The name was the charset; a `Charset` scan of the
+                        // arguments would only find the file name.
+                        if let Some(key) = self.io_sink_key(&marker) {
+                            self.io_writer_charsets.insert(key, canonical.to_owned());
+                        }
+                        return Ok(Some(Value::Void));
+                    }
                 }
                 self.io_set_writer_charset(&marker, args);
                 Ok(Some(Value::Void))
@@ -35847,16 +36347,7 @@ impl<H: Host> Runtime<'_, H> {
                 if r.owner == "java/io/FileInputStream" {
                     self.io_open_reader(r, &marker, &path, true)?;
                 } else {
-                    // Opening below a parent that isn't a directory fails with a
-                    // FileNotFoundException whose text is the OS's (`strerror` on Unix,
-                    // a Windows system message there), so the call is counted rather
-                    // than answered with Linux's wording. The check still keeps the
-                    // model from silently creating a file below an absent parent.
-                    let canonical = host_path::sandbox_canonical(&path);
-                    if let Some((parent, _)) = canonical.rsplit_once('/')
-                        && !parent.is_empty()
-                        && self.file_kind(parent) != file_attributes::FileKind::Directory
-                    {
+                    if !self.can_open_output_file(&path) {
                         return self.host.unknown_operand_call(r).map(Some);
                     }
                     let appending = r.descriptor.ends_with("Z)V")
@@ -36166,11 +36657,7 @@ impl<H: Host> Runtime<'_, H> {
                         // `return this`: the writer itself.
                         jar_object::stored_value(&marker)
                     }
-                    ("newLine", "()V") => {
-                        self.io_write(&marker, "\n")?;
-                        Value::Void
-                    }
-                    ("print", _) | ("println", _) => {
+                    ("newLine", "()V") | ("print", _) | ("println", _) => {
                         let mut text = match args.first() {
                             Some(value) => {
                                 let argument = descriptor_arguments(&r.descriptor)
@@ -36187,8 +36674,26 @@ impl<H: Host> Runtime<'_, H> {
                             }
                             None => String::new(),
                         };
-                        if r.name == "println" {
-                            text.push('\n');
+                        if r.name != "print" {
+                            match self.host.initial_line_separator() {
+                                Some(separator) => text.push_str(separator),
+                                // `System.out` and `System.err` reach only the
+                                // process console, which no Java code reads
+                                // back: the line still prints (ended with `\n`
+                                // for the host's log) and nothing the jar can
+                                // observe depends on the separator, so it does
+                                // not count.
+                                None if self.io_sink_key(&marker).is_some_and(|key| {
+                                    key == "mem:system-out" || key == "mem:system-err"
+                                }) =>
+                                {
+                                    text.push('\n');
+                                }
+                                None => {
+                                    self.mark_counted_io_sink(&marker);
+                                    return self.counted_unknown(r).map(Some);
+                                }
+                            }
                         }
                         self.io_write(&marker, &text)?;
                         Value::Void
@@ -38122,8 +38627,27 @@ impl<H: Host> Runtime<'_, H> {
             if matches!(array, Value::Ref(None)) {
                 return Ok(None);
             }
-            let values = self.array(array)?.into_owned();
+            let mut values = self.array(array)?.into_owned();
+            if let [_, from, to] = args {
+                // `Arrays.stream(array, from, to)`: the slice. One outside
+                // the array throws an `ArrayIndexOutOfBoundsException` this
+                // model does not word, so it is counted.
+                let (Value::Int(from), Value::Int(to)) = (from, to) else {
+                    return self.host.unknown_operand_call(r).map(Some);
+                };
+                if *from < 0 || from > to || *to as usize > values.len() {
+                    return self.host.unknown_operand_call(r).map(Some);
+                }
+                values = values[*from as usize..*to as usize].to_vec();
+            }
+            let from = match args {
+                [_, Value::Int(from), _] => *from as usize,
+                _ => 0,
+            };
             let stream = self.new_stream(class, method, values);
+            // The JDK's `ArraySpliterator` keeps the array and reads it as it
+            // traverses (`stream_pipeline.rs`).
+            self.mark_array_source(&stream, array, from);
             self.mark_sized(&stream);
             return Ok(Some(stream));
         }
@@ -38131,15 +38655,26 @@ impl<H: Host> Runtime<'_, H> {
             && ((r.name == "of" && r.descriptor.contains("Ljava/util/stream/Stream;"))
                 || (r.name == "empty" && r.descriptor == "()Ljava/util/stream/Stream;"))
         {
+            let mut array_source = None;
             let values = if r.name == "empty" {
                 Vec::new()
-            } else if args.len() == 1 && self.array(&args[0]).is_ok() {
-                // `Stream.of(T...)` arrives as the varargs array.
+            } else if args.len() == 1 && r.descriptor.starts_with("([Ljava/lang/Object;)") {
+                // `Stream.of(T...)` arrives as the varargs array; `of(T)`
+                // (descriptor `(Ljava/lang/Object;)`) keeps an array it is
+                // given as its one element. A null varargs array is
+                // `Arrays.stream(null)`'s NullPointerException, not modelled.
+                if args[0] == Value::Ref(None) {
+                    return self.host.unknown_operand_call(r).map(Some);
+                }
+                array_source = Some(args[0].clone());
                 self.array(&args[0])?.into_owned()
             } else {
                 args.to_vec()
             };
             let stream = self.new_stream(class, method, values);
+            if let Some(array) = &array_source {
+                self.mark_array_source(&stream, array, 0);
+            }
             self.mark_sized(&stream);
             return Ok(Some(stream));
         }
@@ -38318,6 +38853,16 @@ impl<H: Host> Runtime<'_, H> {
             return Ok(None);
         };
         let is_map = owner_is_map || kind == object_methods::CollectionKind::Map;
+        // An identity set of two or more keys prints in identity-hash order,
+        // wherever it is nested (a map's value, an optional's payload, a
+        // record component): counted, never printed in the host's order.
+        if self.identity_set_order_unknown(receiver) {
+            let unknown = self
+                .host
+                .unknown_operand_call(&crate::runtime::jar_text::object_to_string())?;
+            refuse_unknown_value(&unknown)?;
+            return Ok(None);
+        }
         // Scan in place first: a collection of values the host prints itself (strings, boxes,
         // its own models) goes to the host's printer without a copy of its elements made here,
         // unless any collection in this runtime/host is tainted (in which case elements must be
@@ -40715,6 +41260,9 @@ impl<H: Host> Runtime<'_, H> {
         // multimap taint is applied exactly when the host counts.
         let taint_receiver = receiver.clone();
         let mut dispatched: Option<Value> = None;
+        // A call that makes an exact fastutil map's host table differ from the Java
+        // map ends its exactness (`iteration_guard.rs`).
+        self.note_fastutil_map_call(&r, receiver.as_ref(), &args);
         // From here a dispatched arm holds this call's operands, so a throw it
         // raises after the host counted (`List#sort` under a comparator that
         // changed the list) taints what that counted code could have reached,
@@ -40743,6 +41291,17 @@ impl<H: Host> Runtime<'_, H> {
                     }
                 }
             };
+        }
+        // An identity-backed `newSetFromMap` set handed to `removeAll`,
+        // `retainAll`, `Collections.disjoint` or a view factory: counted,
+        // never looked up by value (`count_identity_set_operand`).
+        if dispatched.is_none()
+            && let Some(value) = invoke_or_catch!(
+                at,
+                self.count_identity_set_operand(&r, receiver.as_ref(), &args)
+            )
+        {
+            dispatched = Some(value);
         }
         // SetFromMap inherits AbstractSet.equals. Handle it at
         // the runtime boundary so an argument whose class is a
@@ -40919,6 +41478,18 @@ impl<H: Host> Runtime<'_, H> {
                 at,
                 format_java_string_call(self, &r, &args)
             ));
+        }
+        // A `newSetFromMap(new IdentityHashMap<>())` set is its map's identity
+        // view: `add`/`contains`/`remove` run the identity model and the
+        // calls that depend on identity hashes are counted.
+        if dispatched.is_none()
+            && let Some(set) = receiver.as_ref()
+            && let Some(value) = invoke_or_catch!(
+                at,
+                self.invoke_identity_set_from_map(&r, set, &args, &identity_args)
+            )
+        {
+            dispatched = Some(value);
         }
         if dispatched.is_none()
             && let Some(set) = receiver.as_ref()
@@ -43799,8 +44370,12 @@ fn pop_int(
     method: &str,
     pc: usize,
 ) -> Result<i32, NativeError> {
-    match pop(stack, class, method, pc)? {
+    let value = pop(stack, class, method, pc)?;
+    match value {
         Value::Int(value) => Ok(value),
+        Value::Host(handle) if handle.kind() == HostKind::UnknownValue => {
+            Err(unknown_handle_error(&handle))
+        }
         _ => Err(NativeError::TypeMismatch {
             class: class.to_owned(),
             method: method.to_owned(),
@@ -43818,6 +44393,9 @@ fn pop_long(
     pc: usize,
 ) -> Result<i64, NativeError> {
     let value = pop(stack, class, method, pc)?;
+    if matches!(&value, Value::Host(handle) if handle.kind() == HostKind::UnknownValue) {
+        refuse_unknown_value(&value)?;
+    }
     boxed_long(&value).ok_or_else(|| NativeError::TypeMismatch {
         class: class.to_owned(),
         method: method.to_owned(),
@@ -43913,6 +44491,9 @@ fn pop_float(
 /// something javac emits.
 fn is_category_2(value: &Value) -> bool {
     matches!(value, Value::Long(_) | Value::Float(_))
+        || (matches!(value, Value::Host(handle) if handle.kind() == HostKind::UnknownValue)
+            && unknown_value_call(value)
+                .is_some_and(|call| result_descriptor(&call.descriptor) == "J"))
 }
 
 /// Collapse a floating-point comparison to the JVM's `-1`/`0`/`1`, where a
@@ -49485,12 +50066,13 @@ modId="minecraft"
         );
         let stream = MethodRef {
             owner: "java/lang/ClassLoader".into(),
-            name: "getSystemResourceAsStream".into(),
+            name: "getResourceAsStream".into(),
             descriptor: "(Ljava/lang/String;)Ljava/io/InputStream;".into(),
         };
         let stream_value = host
-            .invoke(
+            .invoke_instance(
                 &stream,
+                &Value::Ref(Some("classloader/bootstrap".into())),
                 &[Value::Ref(Some(
                     "assets/resource-fixture/lang/en_us.json".into(),
                 ))],
@@ -50854,13 +51436,10 @@ mandatory = true
             };
             // A JDK service could have providers on a real class path the
             // native runtime never sees, so it stays refused.
-            let error = host.invoke(&method, &[host_class::class_value("java/sql/Driver")]);
-            assert!(matches!(
-                error,
-                Err(NativeError::Metadata(message))
-                    if message.contains("ServiceLoader")
-                        && message.contains("host classpath scanning is disabled")
-            ));
+            let before = host.unknown_host_call_count();
+            host.invoke(&method, &[host_class::class_value("java/sql/Driver")])
+                .unwrap();
+            assert_eq!(host.unknown_host_call_count(), before + 1);
         }
     }
 
@@ -50875,7 +51454,7 @@ mandatory = true
             descriptor: "(Ljava/lang/Class;)Ljava/util/ServiceLoader;".into(),
         };
         let loader = host
-            .invoke(&load, &[Value::Ref(Some("demo/api/Integration".into()))])
+            .invoke(&load, &[host_class::class_value("demo/api/Integration")])
             .unwrap();
         let iterator = host
             .invoke_instance(
@@ -50966,7 +51545,9 @@ mandatory = true
 
     #[test]
     fn standard_host_maps_common_queries_and_records_calls() {
-        let mut host = StdHost::new().with_property("demo.mode", "native");
+        let mut host = StdHost::new()
+            .with_system_properties(BTreeMap::new())
+            .with_property("demo.mode", "native");
         let property = MethodRef {
             owner: "java/lang/System".into(),
             name: "getProperty".into(),
@@ -51102,7 +51683,9 @@ mandatory = true
 
     #[test]
     fn standard_host_classloader_resources_are_explicit_and_host_local() {
-        let mut host = StdHost::new().with_resource("assets/demo.txt", "resource/demo");
+        let mut host = StdHost::new()
+            .with_complete_resources()
+            .with_resource("assets/demo.txt", "resource/demo");
         assert_eq!(host.resource("assets/demo.txt"), Some("resource/demo"));
         assert_eq!(host.resource("/assets/demo.txt"), Some("resource/demo"));
         assert_eq!(host.resource("missing.txt"), None);
@@ -51196,7 +51779,7 @@ mandatory = true
             .invoke_instance(
                 &stream,
                 &loader,
-                &[Value::Ref(Some("/assets/bytes.bin".into()))],
+                &[Value::Ref(Some("assets/bytes.bin".into()))],
             )
             .unwrap();
         host.invoke_instance(&mark, &marked_stream, &[Value::Int(0)])
@@ -51286,15 +51869,13 @@ mandatory = true
                 .unwrap(),
             host_class::class_value("demo/Provider")
         );
-        let missing = host
-            .invoke_instance(
-                &load,
-                &loader,
-                &[Value::Ref(Some("missing.Provider".into()))],
-            )
-            .unwrap_err()
-            .to_string();
-        assert!(missing.contains("not explicitly seeded"), "{missing}");
+        host.invoke_instance(
+            &load,
+            &loader,
+            &[Value::Ref(Some("missing.Provider".into()))],
+        )
+        .unwrap();
+        assert_eq!(host.unknown_host_call_count(), 1);
     }
 
     #[test]
@@ -52361,46 +52942,17 @@ mandatory = true
             .unwrap(),
             Value::Int(0)
         );
-        let random = host
-            .invoke(
-                &MethodRef {
-                    owner: "java/util/UUID".into(),
-                    name: "randomUUID".into(),
-                    descriptor: "()Ljava/util/UUID;".into(),
-                },
-                &[],
-            )
-            .unwrap();
-        assert_eq!(
-            host.invoke_instance(
-                &MethodRef {
-                    owner: "java/util/UUID".into(),
-                    name: "toString".into(),
-                    descriptor: "()Ljava/lang/String;".into(),
-                },
-                &random,
-                &[],
-            )
-            .unwrap(),
-            {
-                // A distinct version-4 UUID per call, as `UUID.randomUUID`.
-                let text = host_jdk_value::uuid_text(&random).unwrap().to_owned();
-                assert_eq!((text.len(), &text[14..15]), (36, "4"));
-                assert!("89ab".contains(&text[19..20]));
-                Value::Ref(Some(text))
-            }
-        );
-        let again = host
-            .invoke(
-                &MethodRef {
-                    owner: "java/util/UUID".into(),
-                    name: "randomUUID".into(),
-                    descriptor: "()Ljava/util/UUID;".into(),
-                },
-                &[],
-            )
-            .unwrap();
-        assert_ne!(random, again);
+        let before = host.unknown_host_call_count();
+        host.invoke(
+            &MethodRef {
+                owner: "java/util/UUID".into(),
+                name: "randomUUID".into(),
+                descriptor: "()Ljava/util/UUID;".into(),
+            },
+            &[],
+        )
+        .unwrap();
+        assert_eq!(host.unknown_host_call_count(), before + 1);
         assert!(
             host.invoke(&from_string, &[Value::Ref(Some("not-a-uuid".into()))],)
                 .is_err()
@@ -54335,7 +54887,9 @@ mandatory = true
 
     #[test]
     fn standard_host_exposes_system_properties_as_a_map() {
-        let mut host = StdHost::new().with_property("demo.mode", "native");
+        let mut host = StdHost::new()
+            .with_system_properties(BTreeMap::new())
+            .with_property("demo.mode", "native");
         let get_properties = MethodRef {
             owner: "java/lang/System".into(),
             name: "getProperties".into(),
@@ -54357,8 +54911,8 @@ mandatory = true
             name: "size".into(),
             descriptor: "()I".into(),
         };
-        // The seeded property adds one entry to the JVM-like defaults.
-        let mut defaults = StdHost::new();
+        // The complete test snapshot was initially empty.
+        let mut defaults = StdHost::new().with_system_properties(BTreeMap::new());
         let default_properties = defaults.invoke(&get_properties, &[]).unwrap();
         let Value::Int(default_size) = defaults
             .invoke_instance(&size, &default_properties, &[])
@@ -54377,7 +54931,7 @@ mandatory = true
         // A jar that saves its config with `props.store(out, ..)` and reads it
         // back must see the call counted, not a silent `void` (#4 of the
         // 2026-11-13 census: the four writers were no-ops).
-        let mut host = StdHost::new();
+        let mut host = StdHost::new().with_system_properties(BTreeMap::new());
         let properties = host
             .invoke(
                 &MethodRef {
@@ -54456,9 +55010,19 @@ mandatory = true
 
     #[test]
     fn properties_load_from_a_resource_stream_still_answers() {
-        let mut host =
-            StdHost::new().with_resource_bytes("mod.properties", b"mod.version=1.2.0\n".to_vec());
-        let stream = host.resource_stream("mod.properties");
+        let mut host = StdHost::new()
+            .with_system_properties(BTreeMap::new())
+            .with_resource_bytes("mod.properties", b"mod.version=1.2.0\n".to_vec());
+        let stream = host
+            .resource_query(
+                &MethodRef {
+                    owner: "java/lang/ClassLoader".into(),
+                    name: "getResourceAsStream".into(),
+                    descriptor: "(Ljava/lang/String;)Ljava/io/InputStream;".into(),
+                },
+                "mod.properties",
+            )
+            .unwrap();
         let properties = host
             .invoke(
                 &MethodRef {
@@ -54490,7 +55054,7 @@ mandatory = true
 
     #[test]
     fn standard_host_uses_seeded_current_time_millis() {
-        let mut host = StdHost::new().with_current_time_millis(1_700_000_000);
+        let mut host = StdHost::new().with_current_time_millis(1_700_000_000_123_i64);
         let current_time_millis = MethodRef {
             owner: "java/lang/System".into(),
             name: "currentTimeMillis".into(),
@@ -54498,15 +55062,26 @@ mandatory = true
         };
         assert_eq!(
             host.invoke(&current_time_millis, &[]).unwrap(),
-            Value::Long(1_700_000_000)
+            Value::Long(1_700_000_000_123)
         );
 
-        // The default is deterministic too; no host clock is consulted.
+        assert_eq!(host.unknown_host_call_count(), 0);
         let mut default_host = StdHost::new();
+        let missing = default_host.invoke(&current_time_millis, &[]).unwrap();
         assert_eq!(
-            default_host.invoke(&current_time_millis, &[]).unwrap(),
+            unknown_value_call(&missing),
+            Some(current_time_millis.clone())
+        );
+        assert_eq!(
+            default_host.unknown_host_calls(),
+            vec![("java/lang/System#currentTimeMillis()J".into(), 1)]
+        );
+        let mut epoch = StdHost::new().with_current_time_millis(0);
+        assert_eq!(
+            epoch.invoke(&current_time_millis, &[]).unwrap(),
             Value::Long(0)
         );
+        assert_eq!(epoch.unknown_host_call_count(), 0);
         let identity_hash = MethodRef {
             owner: "java/lang/System".into(),
             name: "identityHashCode".into(),
@@ -54516,11 +55091,10 @@ mandatory = true
             host.invoke(&identity_hash, &[Value::Ref(None)]).unwrap(),
             Value::Int(0)
         );
-        assert_eq!(
-            host.invoke(&identity_hash, &[Value::Ref(Some("demo".into()))])
-                .unwrap(),
-            Value::Int(stable_hash("demo"))
-        );
+        assert_eq!(host.unknown_host_call_count(), 0);
+        host.invoke(&identity_hash, &[Value::Ref(Some("demo".into()))])
+            .unwrap();
+        assert_eq!(host.unknown_host_call_count(), 1);
     }
 
     #[test]
@@ -54535,11 +55109,6 @@ mandatory = true
         assert_eq!(thread, host_jdk::main_thread());
 
         for (name, descriptor, expected) in [
-            (
-                "getName",
-                "()Ljava/lang/String;",
-                Value::Ref(Some("main".into())),
-            ),
             ("isDaemon", "()Z", Value::Int(0)),
             (
                 "getContextClassLoader",
@@ -54576,13 +55145,18 @@ mandatory = true
                 .unwrap(),
             Value::Ref(Some("native".into()))
         );
-        // Arbitrary process variables are deliberately invisible to StdHost.
+        assert_eq!(host.unknown_host_call_count(), 0);
+        host.invoke(&getenv, &[Value::Ref(Some("PATH".into()))])
+            .unwrap();
+        assert_eq!(host.unknown_host_call_count(), 1);
+        let mut host = StdHost::new()
+            .with_environment(BTreeMap::from([("DEMO_MODE".into(), "native".into())]));
         assert_eq!(
             host.invoke(&getenv, &[Value::Ref(Some("PATH".into()))])
                 .unwrap(),
             Value::Ref(None)
         );
-
+        assert_eq!(host.unknown_host_call_count(), 0);
         let getenv_all = MethodRef {
             owner: "java/lang/System".into(),
             name: "getenv".into(),
@@ -54713,7 +55287,9 @@ mandatory = true
 
     #[test]
     fn standard_host_maps_fabric_loader_metadata_and_paths() {
-        let mut host = StdHost::new().with_mod("demo", "1.2.3");
+        let mut host = StdHost::new()
+            .with_sandbox_paths()
+            .with_mod("demo", "1.2.3");
         let loader = host_fabric_runtime::loader();
         let environment = MethodRef {
             owner: "net/fabricmc/loader/api/FabricLoader".into(),
@@ -54839,7 +55415,7 @@ mandatory = true
             .unwrap();
         assert_eq!(
             first,
-            host_fabric_loader::container("fabric-api", Some("0.165.0+26.3"))
+            host_fabric_loader::container("fabric-api", Some("0.168.0+26.3"))
         );
         let present = MethodRef {
             owner: "java/util/Optional".into(),
@@ -54911,26 +55487,20 @@ mandatory = true
             .unwrap(),
             Value::Int(1)
         );
-        let name = MethodRef {
-            owner: "net/fabricmc/loader/api/metadata/ModMetadata".into(),
-            name: "getName".into(),
-            descriptor: "()Ljava/lang/String;".into(),
-        };
-        assert_eq!(
-            host.invoke_instance(&name, &host_fabric_loader::metadata("demo"), &[])
-                .unwrap(),
-            Value::Ref(Some("demo".into()))
-        );
-        let metadata_type = MethodRef {
-            owner: "net/fabricmc/loader/api/metadata/ModMetadata".into(),
-            name: "getType".into(),
-            descriptor: "()Ljava/lang/String;".into(),
-        };
-        assert_eq!(
-            host.invoke_instance(&metadata_type, &host_fabric_loader::metadata("demo"), &[],)
-                .unwrap(),
-            Value::Ref(Some("release".into()))
-        );
+        for name in ["getName", "getDescription", "getType"] {
+            let before = host.unknown_host_call_count();
+            host.invoke_instance(
+                &MethodRef {
+                    owner: "net/fabricmc/loader/api/metadata/ModMetadata".into(),
+                    name: name.into(),
+                    descriptor: "()Ljava/lang/String;".into(),
+                },
+                &host_fabric_loader::metadata("demo"),
+                &[],
+            )
+            .unwrap();
+            assert_eq!(host.unknown_host_call_count(), before + 1, "{name}");
+        }
         let provides = MethodRef {
             owner: "net/fabricmc/loader/api/metadata/ModMetadata".into(),
             name: "getProvides".into(),
@@ -54979,18 +55549,18 @@ mandatory = true
                 "{method_name} should be a bounded empty collection"
             );
         }
-        let icon = host
-            .invoke_instance(
-                &MethodRef {
-                    owner: "net/fabricmc/loader/api/metadata/ModMetadata".into(),
-                    name: "getIconPath".into(),
-                    descriptor: "(I)Ljava/util/Optional;".into(),
-                },
-                &host_fabric_loader::metadata("demo"),
-                &[Value::Int(64)],
-            )
-            .unwrap();
-        assert_eq!(icon, empty_optional());
+        let before = host.unknown_host_call_count();
+        host.invoke_instance(
+            &MethodRef {
+                owner: "net/fabricmc/loader/api/metadata/ModMetadata".into(),
+                name: "getIconPath".into(),
+                descriptor: "(I)Ljava/util/Optional;".into(),
+            },
+            &host_fabric_loader::metadata("demo"),
+            &[Value::Int(64)],
+        )
+        .unwrap();
+        assert_eq!(host.unknown_host_call_count(), before + 1);
         let dependencies = MethodRef {
             owner: "net/fabricmc/loader/api/metadata/ModMetadata".into(),
             name: "getDependencies".into(),
@@ -55017,7 +55587,7 @@ mandatory = true
             name: "getVersion".into(),
             descriptor: "()Lnet/fabricmc/loader/api/Version;".into(),
         };
-        // `1.2.3` has an oracle row (`fabric_version.rs`): a `SemanticVersion` handle.
+        // `1.2.3` is a text `fabric_version.rs` `parse` accepts: a `SemanticVersion` handle.
         let version_value = host
             .invoke_instance(&version, &host_fabric_loader::metadata("demo"), &[])
             .unwrap();
@@ -55031,7 +55601,7 @@ mandatory = true
                 .unwrap(),
             Value::Ref(Some("1.2.3".into()))
         );
-        // A text with no oracle row (the loader builds a `StringVersion` for `abc`) is counted,
+        // A text `parse` rejects (the loader builds a `StringVersion` for `abc`) is counted,
         // never a plain `String`.
         let mut other = StdHost::new().with_mod("demo", "abc");
         let other_value = other
@@ -58426,20 +58996,65 @@ mandatory = true
         );
     }
 
+    /// A locale the model holds no symbols for is counted, never an interpreter error; one it
+    /// holds is a format (`fixture_number_format_locale.rs` compares them with Java 25).
     #[test]
-    fn standard_host_rejects_non_us_number_format_locale() {
+    fn standard_host_counts_a_number_format_locale_it_does_not_hold() {
         let mut host = StdHost::new();
-        let error = host
+        let factory = |name: &str| MethodRef {
+            owner: "java/text/NumberFormat".into(),
+            name: name.into(),
+            descriptor: "(Ljava/util/Locale;)Ljava/text/NumberFormat;".into(),
+        };
+        for name in [
+            "getInstance",
+            "getNumberInstance",
+            "getIntegerInstance",
+            "getPercentInstance",
+        ] {
+            host.invoke(&factory(name), &[host_jdk_constant::locale("fr", "CA")])
+                .unwrap();
+            host.invoke(&factory(name), &[Value::Ref(None)]).unwrap();
+        }
+        assert_eq!(host.unknown_host_call_count(), 8);
+        let held = host
             .invoke(
-                &MethodRef {
-                    owner: "java/text/NumberFormat".into(),
-                    name: "getIntegerInstance".into(),
-                    descriptor: "(Ljava/util/Locale;)Ljava/text/NumberFormat;".into(),
-                },
+                &factory("getIntegerInstance"),
                 &[host_jdk_constant::locale("fr", "FR")],
             )
-            .unwrap_err();
-        assert!(error.to_string().contains("only Locale.US"));
+            .unwrap();
+        assert!(matches!(held, Value::Host(_)));
+        assert_eq!(host.unknown_host_call_count(), 8);
+    }
+
+    /// The no-argument factories take the host's default locale, which this host does not know:
+    /// all four are counted, `getIntegerInstance()` too (it answered US text once).
+    #[test]
+    fn standard_host_counts_the_no_argument_number_format_factories() {
+        let mut host = StdHost::new();
+        for (index, name) in [
+            "getInstance",
+            "getNumberInstance",
+            "getIntegerInstance",
+            "getPercentInstance",
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let answer = host.invoke(
+                &MethodRef {
+                    owner: "java/text/NumberFormat".into(),
+                    name: name.into(),
+                    descriptor: "()Ljava/text/NumberFormat;".into(),
+                },
+                &[],
+            );
+            assert!(
+                !matches!(answer, Ok(Value::Ref(Some(_)) | Value::Host(_))),
+                "{name}: {answer:?}"
+            );
+            assert_eq!(host.unknown_host_call_count(), index + 1, "{name}");
+        }
     }
 
     #[test]

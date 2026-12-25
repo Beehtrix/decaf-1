@@ -115,8 +115,8 @@ const LATE: &str = include_str!("fixtures/stpe_policies/demo/Late.java");
 
 /// A task call first, a policy setter or getter after it, on the same pool: the
 /// task was answered at once (the delay and the pool's thread ignored), so Java's
-/// answers (`java25-late.txt`) differ and the setter or getter must stay counted,
-/// as upstream counted it. The runtime's own answer is not compared.
+/// answers (`java25-late.txt`) differ. A worker name read can refuse the
+/// task before it reaches the policy call. The other rows must count the policy.
 #[test]
 fn policy_calls_after_a_task_are_counted() {
     let fixture = javac_fixture::Fixture::build("stpe_policies_late", &[("demo/Late.java", LATE)]);
@@ -135,16 +135,18 @@ fn policy_calls_after_a_task_are_counted() {
             &[horizon_native_java::Value::Ref(Some(name.to_string()))],
             &mut host,
         );
-        let counted = format!("{:?}", host.unknown_host_calls());
-        assert!(
-            [
-                "ScheduledThreadPoolExecutor#set",
-                "ScheduledThreadPoolExecutor#get"
-            ]
-            .iter()
-            .any(|call| counted.contains(call)),
-            "{name}: {counted}"
-        );
+        let counted = host.unknown_host_calls();
+        let expected = if name.contains("name") {
+            counted
+                .iter()
+                .any(|(call, _)| call == "java/lang/Thread#getName()Ljava/lang/String;")
+        } else {
+            counted.iter().any(|(call, _)| {
+                call.starts_with("java/util/concurrent/ScheduledThreadPoolExecutor#set")
+                    || call.starts_with("java/util/concurrent/ScheduledThreadPoolExecutor#get")
+            })
+        };
+        assert!(expected, "{name}: {counted:?}");
     }
 }
 

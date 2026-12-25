@@ -146,18 +146,6 @@ pub(crate) fn static_field(owner: &str, name: &str) -> Option<Value> {
             .iter()
             .find(|(field, _)| *field == name)
             .map(|(_, canonical)| charset_value(canonical)),
-        // The host reports `os.name=Linux` and models a JVM on that platform,
-        // so `java.io.File`'s platform constants are that platform's: `/`, `:`
-        // and their chars. They are read as `File.separator`/`separatorChar`
-        // and, at high frequency, by path normalisers that translate a
-        // separator char.
-        "java/io/File" => match name {
-            "separator" => Some(Value::Ref(Some("/".into()))),
-            "pathSeparator" => Some(Value::Ref(Some(":".into()))),
-            "separatorChar" => Some(Value::Int('/' as i32)),
-            "pathSeparatorChar" => Some(Value::Int(':' as i32)),
-            _ => None,
-        },
         // A `WatchEvent.Kind` is only ever a token handed back to `register`
         // or compared with `==` against the event a key reports
         // (`watch_service.rs`). The marker keeps its enum name so
@@ -342,10 +330,7 @@ pub(crate) fn static_call(r: &MethodRef, args: &[Value]) -> Option<Result<Value,
         ("java/util/logging/Logger", "getAnonymousLogger", _) => {
             Some(Ok(logger_value("jul-anonymous", "")))
         }
-        // The single runtime object. `availableProcessors` and the memory
-        // reads already answer on it (a single-threaded bounded runtime is one
-        // processor); only the static factory was missing, so a mod sizing a
-        // pool from it read a null and stopped.
+        // The singleton is known. Processor and memory readings depend on the JVM.
         ("java/lang/Runtime", "getRuntime", "()Ljava/lang/Runtime;") => {
             Some(Ok(Value::Ref(Some("runtime/bootstrap".into()))))
         }

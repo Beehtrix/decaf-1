@@ -106,6 +106,24 @@ pub(crate) fn unix_normal(path: &str) -> String {
     normal
 }
 
+/// `File.getName()` and `File.getParent()` of a normalized `File` path, as
+/// JDK 25 computes them: both split at the last `separator` (the launch's
+/// `File.separatorChar`), while the prefix that marks an absolute path is
+/// `UnixFileSystem.prefixLength`, which is 1 for a leading `/` whatever the
+/// separator. A split inside the prefix keeps the prefix: `/x`'s parent is
+/// `/`, while `/` alone has none. With `-Dfile.separator=X` on JDK 25.0.5,
+/// `a/b` has name `a/b` and no parent, and `Xa` has name `a` and parent `""`.
+pub(crate) fn file_name_and_parent(path: &str, separator: char) -> (&str, Option<&str>) {
+    let prefix = usize::from(path.starts_with('/'));
+    match path.rfind(separator).filter(|&index| index >= prefix) {
+        Some(index) => (&path[index + separator.len_utf8()..], Some(&path[..index])),
+        None => (
+            &path[prefix..],
+            (prefix > 0 && path.len() > prefix).then(|| &path[..prefix]),
+        ),
+    }
+}
+
 /// Whether text a `Path` is made of encodes the same on every machine.
 /// `UnixPath` encodes it in `sun.jnu.encoding`, the machine's locale: Java 25
 /// threw `InvalidPathException` for `Path.of("/é")` under the POSIX locale and
@@ -193,6 +211,26 @@ pub(crate) const PATH: Methods = Methods {
     instance_of: |_, wanted, _| Some(PATH_TYPES.contains(&wanted)),
     crosses_jars: |_, _| true,
     compare_to: Some(|handle, other, _| Ok(path_compare(handle.key(), other))),
+};
+
+/// A known file inside the running jar. Its absolute text is relative to
+/// the zip root, and is never a key into the default filesystem.
+pub(crate) fn is_zip_entry(value: &Value) -> bool {
+    matches!(value, Value::Host(handle) if handle.kind() == HostKind::ZipEntryPath)
+}
+
+pub(crate) const ZIP_ENTRY_PATH: Methods = Methods {
+    to_string: |handle, _| Ok(Some(handle.key().to_owned())),
+    hash_code: |_, _| Ok(None),
+    equals: |handle, other, _| {
+        Ok(Some(matches!(other, Value::Host(rhs)
+        if rhs.kind() == HostKind::ZipEntryPath && rhs.key() == handle.key())))
+    },
+    instance_of: |_, wanted, _| {
+        Some(wanted == "jdk/nio/zipfs/ZipPath" || PATH_TYPES[1..].contains(&wanted))
+    },
+    crosses_jars: |_, _| false,
+    compare_to: None,
 };
 
 /// `FMLPaths`.
