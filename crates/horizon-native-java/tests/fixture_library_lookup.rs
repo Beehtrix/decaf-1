@@ -623,6 +623,35 @@ public class Probe {
         return out;
     }
 
+    public static String privateLookupPackagePeerLookups() throws Throwable {
+        String out = "";
+        try {
+            MethodHandles.Lookup lookup =
+                MethodHandles.privateLookupIn(PackageAnchor.class, MethodHandles.lookup());
+            lookup.findStatic(PackagePeer.class, "peerStatic", MethodType.methodType(Object.class));
+            out += "static-ok";
+            lookup.findVirtual(PackagePeer.class, "peerVirt", MethodType.methodType(Object.class));
+            out += "|virtual-ok";
+            lookup.findConstructor(PackagePeer.class, MethodType.methodType(void.class));
+            out += "|ctor-ok";
+        } catch (Throwable thrown) {
+            out += "|error:" + thrown;
+        }
+        return out;
+    }
+
+    public static String exportedJdkClassVirtualMiss() throws Throwable {
+        try {
+            MethodHandles.publicLookup()
+                .findVirtual(java.util.regex.Pattern.class, "missing", MethodType.methodType(void.class));
+            return "found";
+        } catch (NoSuchMethodException missing) {
+            return "nsme";
+        } catch (IllegalAccessException denied) {
+            return "iae";
+        }
+    }
+
     public static String interfaceVirtualObjectProbes() throws Throwable {
         String out = "";
         try {
@@ -716,6 +745,26 @@ public class Probe {
             out += "|as-no-such-method";
         }
         return out;
+    }
+}
+
+class PackageAnchor {
+    static Object anchorStatic() {
+        return null;
+    }
+
+    Object anchorVirt() {
+        return null;
+    }
+}
+
+class PackagePeer {
+    static Object peerStatic() {
+        return null;
+    }
+
+    Object peerVirt() {
+        return null;
     }
 }
 "##;
@@ -921,6 +970,22 @@ fn private_lookup_target_allows_lookups_on_held_non_public_class() {
     let fixture = Fixture::build("private-target");
     let (text, counted) = fixture.text_and_count("privateLookupTargetLookups");
     assert_eq!(text, "static-ok|virtual-ok|ctor-ok");
+    assert_eq!(counted, 0);
+}
+
+#[test]
+fn recorded_private_lookup_package_access_allows_same_package_members() {
+    let fixture = Fixture::build("private-target-package");
+    let (text, counted) = fixture.text_and_count("privateLookupPackagePeerLookups");
+    assert_eq!(text, "static-ok|virtual-ok|ctor-ok");
+    assert_eq!(counted, 0);
+}
+
+#[test]
+fn exported_jdk_class_virtual_miss_is_definite() {
+    let fixture = Fixture::build("exported-jdk-class");
+    let (text, counted) = fixture.text_and_count("exportedJdkClassVirtualMiss");
+    assert_eq!(text, "nsme");
     assert_eq!(counted, 0);
 }
 

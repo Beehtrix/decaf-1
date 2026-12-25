@@ -271,6 +271,26 @@ impl<H: Host> Runtime<'_, H> {
             || crate::jdk_closure::class(class).is_some_and(|row| row.is_interface)
     }
 
+    /// Whether a full-privilege lookup recorded on one held class can reach
+    /// `class` through package access: a different class in the same runtime
+    /// package (both held in this jar) is accessible through the lookup's
+    /// `PACKAGE` mode, even when it is not the recorded lookup target.
+    fn lookup_package_target_is_accessible(&self, value: &Value, class: &str) -> bool {
+        let Some(target) = host_invoke::lookup_class(value) else {
+            return false;
+        };
+        if self.class(class).is_none() || self.class(&target).is_none() {
+            return false;
+        }
+        match (target.rsplit_once('/'), class.rsplit_once('/')) {
+            (Some((target_package, _)), Some((class_package, _))) => {
+                target_package == class_package
+            }
+            (None, None) => true,
+            _ => false,
+        }
+    }
+
     /// The proxy and method-handle calls this module answers, or `None`.
     pub(super) fn invoke_reflect_proxy(
         &mut self,
@@ -741,8 +761,10 @@ impl<H: Host> Runtime<'_, H> {
                 let lookup_mode = receiver.and_then(host_invoke::lookup_mode);
                 let target_accessible = self.lookup_target_is_accessible(&class)
                     || (lookup_mode == Some("full")
-                        && receiver
-                            .is_some_and(|value| host_invoke::lookup_has_target(value, &class)));
+                        && receiver.is_some_and(|value| {
+                            host_invoke::lookup_has_target(value, &class)
+                                || self.lookup_package_target_is_accessible(value, &class)
+                        }));
                 if !matches!(lookup_mode, Some("public" | "full")) || !target_accessible {
                     return self.host.unknown_operand_call(r).map(Some);
                 }
@@ -878,8 +900,10 @@ impl<H: Host> Runtime<'_, H> {
                 let lookup_mode = receiver.and_then(host_invoke::lookup_mode);
                 let target_accessible = self.lookup_target_is_accessible(&class)
                     || (lookup_mode == Some("full")
-                        && receiver
-                            .is_some_and(|value| host_invoke::lookup_has_target(value, &class)));
+                        && receiver.is_some_and(|value| {
+                            host_invoke::lookup_has_target(value, &class)
+                                || self.lookup_package_target_is_accessible(value, &class)
+                        }));
                 if !matches!(lookup_mode, Some("public" | "full")) || !target_accessible {
                     return self.host.unknown_operand_call(r).map(Some);
                 }
