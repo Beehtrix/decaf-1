@@ -227,11 +227,18 @@ impl<H: Host> Runtime<'_, H> {
                 // Object has no static methods. Its declared instance methods
                 // are handled as the wrong kind by findStatic; for virtual
                 // lookups they are the only names that can make the miss
-                // uncertain.
+                // uncertain. An interface owner resolves only Object's public
+                // methods: protected clone/finalize and private wait0 are a
+                // plain miss, not an uncertain inherited lookup.
+                let interface = crate::runtime::jdk_model::class_access_flags(file)
+                    .is_some_and(|flags| flags & 0x0200 != 0);
                 if !wanted_static
-                    && OBJECT_DECLARED_METHODS
-                        .iter()
-                        .any(|(name, desc)| *name == method_name && *desc == descriptor)
+                    && OBJECT_DECLARED_METHODS.iter().any(|(name, desc)| {
+                        *name == method_name
+                            && *desc == descriptor
+                            && (!interface
+                                || !matches!(method_name, "clone" | "finalize" | "wait0"))
+                    })
                 {
                     return true;
                 }
@@ -730,11 +737,12 @@ impl<H: Host> Runtime<'_, H> {
                 // accessible, count the lookup instead of guessing
                 // NullPointerException/NoSuchMethod; this check runs before
                 // the MethodType and name checks.
-                if !matches!(
-                    receiver.and_then(host_invoke::lookup_mode),
-                    Some("public" | "full")
-                ) || !self.lookup_target_is_accessible(&class)
-                {
+                let lookup_mode = receiver.and_then(host_invoke::lookup_mode);
+                let target_accessible = self.lookup_target_is_accessible(&class)
+                    || (lookup_mode == Some("full")
+                        && receiver
+                            .is_some_and(|value| host_invoke::lookup_has_target(value, &class)));
+                if !matches!(lookup_mode, Some("public" | "full")) || !target_accessible {
                     return self.host.unknown_operand_call(r).map(Some);
                 }
                 // `Objects.requireNonNull(type)` runs before the method name
@@ -866,11 +874,12 @@ impl<H: Host> Runtime<'_, H> {
                 // when the lookup modes or target class are not proven
                 // accessible, instead of guessing NullPointerException or a
                 // definite constructor miss.
-                if !matches!(
-                    receiver.and_then(host_invoke::lookup_mode),
-                    Some("public" | "full")
-                ) || !self.lookup_target_is_accessible(&class)
-                {
+                let lookup_mode = receiver.and_then(host_invoke::lookup_mode);
+                let target_accessible = self.lookup_target_is_accessible(&class)
+                    || (lookup_mode == Some("full")
+                        && receiver
+                            .is_some_and(|value| host_invoke::lookup_has_target(value, &class)));
+                if !matches!(lookup_mode, Some("public" | "full")) || !target_accessible {
                     return self.host.unknown_operand_call(r).map(Some);
                 }
                 // A null constructor type is a NullPointerException before any

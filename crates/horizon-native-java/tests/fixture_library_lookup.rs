@@ -57,7 +57,15 @@ public class Probe {
 
     public static class MyThread extends Thread {}
 
-    static class HeldPkg {}
+    static class HeldPkg {
+        static Object heldStatic() {
+            return null;
+        }
+
+        Object heldVirt() {
+            return null;
+        }
+    }
 
     public static void statMethod() {}
 
@@ -592,6 +600,55 @@ public class Probe {
         return out;
     }
 
+    public static String privateLookupTargetLookups() throws Throwable {
+        String out = "";
+        try {
+            MethodHandles.Lookup lookup =
+                MethodHandles.privateLookupIn(HeldPkg.class, MethodHandles.lookup());
+            lookup.findStatic(HeldPkg.class, "heldStatic", MethodType.methodType(Object.class));
+            out += "static-ok";
+            lookup.findVirtual(HeldPkg.class, "heldVirt", MethodType.methodType(Object.class));
+            out += "|virtual-ok";
+            lookup.findConstructor(HeldPkg.class, MethodType.methodType(void.class));
+            out += "|ctor-ok";
+        } catch (Throwable thrown) {
+            out += "|error:" + thrown;
+        }
+        return out;
+    }
+
+    public static String interfaceVirtualObjectProbes() throws Throwable {
+        String out = "";
+        try {
+            MethodHandles.publicLookup()
+                .findVirtual(Empty.class, "clone", MethodType.methodType(Object.class));
+            out += "clone-found";
+        } catch (NoSuchMethodException missing) {
+            out += "clone-nsme";
+        } catch (IllegalAccessException denied) {
+            out += "clone-iae";
+        }
+        try {
+            MethodHandles.publicLookup()
+                .findVirtual(Empty.class, "finalize", MethodType.methodType(void.class));
+            out += "|finalize-found";
+        } catch (NoSuchMethodException missing) {
+            out += "|finalize-nsme";
+        } catch (IllegalAccessException denied) {
+            out += "|finalize-iae";
+        }
+        try {
+            MethodHandles.publicLookup()
+                .findVirtual(Empty.class, "wait0", MethodType.methodType(void.class, long.class));
+            out += "|wait0-found";
+        } catch (NoSuchMethodException missing) {
+            out += "|wait0-nsme";
+        } catch (IllegalAccessException denied) {
+            out += "|wait0-iae";
+        }
+        return out;
+    }
+
     public static String primitiveAndArrayLookups() throws Throwable {
         String out = "";
         try {
@@ -827,6 +884,22 @@ fn interface_static_lookups_use_public_object_methods_only() {
     let fixture = Fixture::build("interface-object");
     let (text, counted) = fixture.text_and_count("interfaceObjectMethodStaticLookups");
     assert_eq!(text, "clone-nsme|finalize-nsme|wait0-nsme|toString-iae");
+    assert_eq!(counted, 0);
+}
+
+#[test]
+fn private_lookup_target_allows_lookups_on_held_non_public_class() {
+    let fixture = Fixture::build("private-target");
+    let (text, counted) = fixture.text_and_count("privateLookupTargetLookups");
+    assert_eq!(text, "static-ok|virtual-ok|ctor-ok");
+    assert_eq!(counted, 0);
+}
+
+#[test]
+fn interface_virtual_probes_reject_non_public_object_methods() {
+    let fixture = Fixture::build("interface-virtual");
+    let (text, counted) = fixture.text_and_count("interfaceVirtualObjectProbes");
+    assert_eq!(text, "clone-nsme|finalize-nsme|wait0-nsme");
     assert_eq!(counted, 0);
 }
 

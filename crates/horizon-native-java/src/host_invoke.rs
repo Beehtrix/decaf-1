@@ -137,6 +137,21 @@ pub(crate) fn lookup_mode(value: &Value) -> Option<&'static str> {
     }
 }
 
+/// Whether `value` is a full-privilege lookup on `class` (`privateLookupIn`),
+/// which already carries access to that target class.
+pub(crate) fn lookup_has_target(value: &Value, class: &str) -> bool {
+    let Value::Host(handle) = value else {
+        return false;
+    };
+    if handle.kind() != HostKind::MethodHandlesLookup {
+        return false;
+    }
+    matches!(
+        handle.values().as_deref(),
+        Some([_, Value::Ref(Some(target))]) if target == class
+    )
+}
+
 /// The publicLookup singleton is one object; any other lookup is a new one.
 pub(crate) fn lookup_canonical(key: &str) -> bool {
     key == PUBLIC_LOOKUP_KEY
