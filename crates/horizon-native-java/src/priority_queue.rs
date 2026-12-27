@@ -430,7 +430,7 @@ impl<H: Host> Runtime<'_, H> {
         let source_marker = expect_ref(&source).cloned().unwrap_or_default();
         let sorted_set = self
             .host_collection_class(&source)
-            .is_some_and(|class| class == "java/util/TreeSet");
+            .is_some_and(|class| crate::tree_map::is_sorted_set(&class));
         let lent = if sorted_set || self.is_priority_queue(&source) {
             self.host.collection_comparator(&source_marker)
         } else {

@@ -1593,6 +1593,10 @@ impl<H: Host> Host for GameHookHost<'_, H> {
         self.inner.set_host_iterator_cursor(marker, cursor)
     }
 
+    fn set_host_iterator_rest(&mut self, marker: &str, from: usize, rest: Vec<Value>) {
+        self.inner.set_host_iterator_rest(marker, from, rest)
+    }
+
     fn host_iterator_origin(&self, marker: &str) -> Option<Value> {
         self.inner.host_iterator_origin(marker)
     }

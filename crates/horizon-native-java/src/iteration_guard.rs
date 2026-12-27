@@ -47,6 +47,7 @@
 use super::*;
 use mod_count::{ModStamp, ModVerdict};
 use std::sync::Arc;
+use tree_map::skip_list::SkipCursor;
 
 /// A guarded iterator: what it walks, whose `modCount` it checks, and that
 /// count when the iterator was made.
@@ -77,6 +78,9 @@ pub struct IteratorGuard {
     /// fails fast: `structure` is the map's key sequence it last saw, and a
     /// step after the map changed is counted (`guard_fastutil_iterator`).
     pub(crate) fastutil: bool,
+    /// An iterator over a skip list, which never fails fast
+    /// (`tree_map/skip_list.rs`).
+    skip: Option<SkipCursor>,
 }
 
 impl IteratorGuard {
@@ -85,6 +89,9 @@ impl IteratorGuard {
         out.push(self.root.as_str());
         for entry in self.structure.iter() {
             out.push(entry.as_str());
+        }
+        if let Some(skip) = &self.skip {
+            skip.root_texts(out);
         }
     }
 }
@@ -263,6 +270,26 @@ impl<H: Host> Runtime<'_, H> {
         {
             return self.fastutil_iterator_step(r, receiver, &marker, guard, args);
         }
+        if matches!(
+            (r.name.as_str(), r.descriptor.as_str()),
+            ("next", "()Ljava/lang/Object;") | ("remove", "()V")
+        ) && let Some(mut guard) = self.host.iterator_guard(&marker)
+            && let Some(cursor) = &mut guard.skip
+        {
+            // `next()` is the host's, once the elements it has yet to return
+            // are right. An unmodifiable view's iterator refuses `remove()`.
+            let answer = if r.name == "next" {
+                self.skip_iterator_next(r, &marker, &guard.source, &guard.root, cursor)
+                    .map(|()| None)
+            } else if guard.root == guard.source {
+                self.skip_iterator_remove(&marker, &guard.source, cursor)
+                    .map(Some)
+            } else {
+                return Ok(None);
+            };
+            self.host.store_iterator_guard(&marker, guard);
+            return answer;
+        }
         match (r.name.as_str(), r.descriptor.as_str()) {
             ("iterator", "()Ljava/util/Iterator;") => {
                 // The entry set of the linked fastutil map the model answers, typed as a
@@ -273,6 +300,26 @@ impl<H: Host> Runtime<'_, H> {
                     && self.host.note_fastutil_entry_set_iterated(receiver, true)
                 {
                     return self.host.unknown_operand_call(r).map(|_| None);
+                }
+                if let Some((iterator, source, cursor)) = self.skip_iterator(r, receiver, args)? {
+                    if let Some(key) = crate::host_iterator::marker(&iterator) {
+                        self.host.store_iterator_guard(
+                            key,
+                            IteratorGuard {
+                                source: source.list,
+                                root: source.handed,
+                                cursor: None,
+                                expected: ModStamp::default(),
+                                collection_generation: None,
+                                structure: Vec::new().into(),
+                                deque: false,
+                                deque_cursor: None,
+                                fastutil: false,
+                                skip: Some(cursor),
+                            },
+                        );
+                    }
+                    return Ok(Some(iterator));
                 }
                 let Some((source, how)) = self.fail_fast_source(receiver) else {
                     return Ok(None);
@@ -311,6 +358,7 @@ impl<H: Host> Runtime<'_, H> {
                             deque,
                             deque_cursor,
                             fastutil: false,
+                            skip: None,
                         },
                     );
                 }
@@ -683,6 +731,7 @@ impl<H: Host> Runtime<'_, H> {
                 deque: false,
                 deque_cursor: None,
                 fastutil: true,
+                skip: None,
             },
         );
         Ok(())
@@ -1089,6 +1138,7 @@ impl<H: Host> Runtime<'_, H> {
                         descending: true,
                     }),
                     fastutil: false,
+                    skip: None,
                 },
             );
         }

@@ -711,9 +711,14 @@ impl<H: Host> Runtime<'_, H> {
             .iter()
             .find(|(member, _)| *member == r.name)
             .map_or(&[][..], |(_, calls)| *calls);
-        // `TreeMap.putAll` is `AbstractMap.putAll`, a loop of `put` calls
-        // (`HashMap.putAll` stores directly and does not call `put`).
-        let tree_put_all = r.name == "putAll" && base.starts_with("java/util/TreeMap");
+        // `TreeMap.putAll` and `ConcurrentSkipListMap.putAll` are a loop of
+        // `put` calls (`HashMap.putAll` stores directly and does not call
+        // `put`).
+        let tree_put_all = r.name == "putAll"
+            && matches!(
+                base.as_str(),
+                "java/util/TreeMap" | "java/util/concurrent/ConcurrentSkipListMap"
+            );
         // `WeakHashMap`, `IdentityHashMap`, and `EnumMap` do not override
         // `Map.compute*`/`merge` (`EnumMap` also inherits `Map.replaceAll`), so
         // JDK 25 executes `Map`'s default methods which dispatch `get`/`put`/

@@ -3652,6 +3652,9 @@ pub trait Host {
     /// `forEachRemaining` leaves it after its action threw).
     fn set_host_iterator_cursor(&mut self, _marker: &str, _cursor: usize) {}
 
+    /// Replace what the iterator `marker` returns from its element `from` on.
+    fn set_host_iterator_rest(&mut self, _marker: &str, _from: usize, _rest: Vec<Value>) {}
+
     /// A runtime-owned iterator over a snapshot with a model-specific source tag.
     fn new_host_iterator(&mut self, _values: Vec<Value>, _source: Option<String>) -> Option<Value> {
         None
@@ -10665,6 +10668,13 @@ impl Host for StdHost {
         }
     }
 
+    fn set_host_iterator_rest(&mut self, marker: &str, from: usize, rest: Vec<Value>) {
+        if let Some(entry) = self.iterators.get_mut(marker) {
+            entry.values.truncate(from);
+            entry.values.extend(rest);
+        }
+    }
+
     fn new_host_iterator(&mut self, values: Vec<Value>, source: Option<String>) -> Option<Value> {
         let marker = format!("iterator/{}", self.next_iterator);
         self.next_iterator = self.next_iterator.saturating_add(1);
@@ -16013,12 +16023,15 @@ impl Host for StdHost {
                 }
                 Ok(set)
             }
-            // `ConcurrentHashMap.keySet()` declares its `KeySetView`; the
-            // snapshot is the same key set.
+            // `ConcurrentHashMap.keySet()` declares its `KeySetView` and
+            // `ConcurrentSkipListMap.keySet()` a `NavigableSet`; the snapshot
+            // is the same key set.
             (
                 owner,
                 "keySet",
-                "()Ljava/util/Set;" | "()Ljava/util/concurrent/ConcurrentHashMap$KeySetView;",
+                "()Ljava/util/Set;"
+                | "()Ljava/util/NavigableSet;"
+                | "()Ljava/util/concurrent/ConcurrentHashMap$KeySetView;",
             ) if is_map_owner(owner) => {
                 let values = host_collection_values(self, receiver)?;
                 let keys = values
@@ -31593,6 +31606,13 @@ impl<H: Host> Runtime<'_, H> {
                     return Ok(Some(serializer));
                 }
                 let object = self.new_object(&callback.target.owner);
+                // `TreeSet::new`, `ConcurrentSkipListMap::new`.
+                if self
+                    .invoke_tree_collection(&callback.target, 0xb7, Some(&object), &values)?
+                    .is_some()
+                {
+                    return Ok(Some(object));
+                }
                 // `StringBuilder::new`: the interpreter's own builder, as `new`
                 // and `<init>` make it (`jdk_string_builder.rs`).
                 let builder =
@@ -31712,6 +31732,20 @@ impl<H: Host> Runtime<'_, H> {
             if host_iterator::marker(&receiver).is_some()
                 || stream_pipeline::stream_iterator::is_handle(&receiver)
             {
+                return self
+                    .call_virtual(
+                        jdk_call::Site::Interface,
+                        &callback.target.owner,
+                        &callback.target.name,
+                        &callback.target.descriptor,
+                        &receiver,
+                        &rest,
+                    )
+                    .map(Some);
+            }
+            // `list.forEach(set::add)` on a sorted map or set: its order and
+            // exceptions are `tree_map.rs`'s, as for a direct call.
+            if self.is_sorted_collection(&receiver) {
                 return self
                     .call_virtual(
                         jdk_call::Site::Interface,
