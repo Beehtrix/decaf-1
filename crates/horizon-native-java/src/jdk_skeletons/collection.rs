@@ -152,7 +152,7 @@ impl<H: Host> Runtime<'_, H> {
     }
 
     /// `for (E e : c) if (add(e)) modified = true;`
-    pub(super) fn add_each(
+    pub(crate) fn add_each(
         &mut self,
         owner: &str,
         this: &Value,

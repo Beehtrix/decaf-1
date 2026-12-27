@@ -410,7 +410,7 @@ impl<H: Host> Runtime<'_, H> {
             {
                 (None, None, Some(other.clone()))
             }
-            [Value::Ref(None)] => return Err(thrown("java/lang/NullPointerException")),
+            // A null copy never gets here (`jdk_constructors.rs`).
             [comparator] => (None, Some(comparator.clone()), None),
             _ => return Ok(None),
         };

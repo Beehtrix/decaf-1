@@ -208,6 +208,7 @@ mod jdk_call;
 mod jdk_character;
 mod jdk_character_table;
 mod jdk_closure;
+mod jdk_constructors;
 mod jdk_float_text;
 mod jdk_interface_methods;
 mod jdk_locale_thread;
@@ -21207,6 +21208,8 @@ impl<H: Host> Runtime<'_, H> {
                     .record_throwable_suppressed(&marker, value.clone());
                 Ok(Some(Value::Void))
             }
+            // The trace it records is `getStackTrace`'s, which is counted.
+            ("fillInStackTrace", "()Ljava/lang/Throwable;") => Ok(Some(receiver.clone())),
             _ => Ok(None),
         }
     }
@@ -31605,8 +31608,13 @@ impl<H: Host> Runtime<'_, H> {
                     if let Some(answer) = token.as_ref().and_then(|token| token.answer.clone()) {
                         return Ok(Some(answer));
                     }
-                    self.host
-                        .invoke_instance(&callback.target, &object, &values)?;
+                    if self
+                        .construct_jdk(&callback.target, &object, &values)?
+                        .is_none()
+                    {
+                        self.host
+                            .invoke_instance(&callback.target, &object, &values)?;
+                    }
                     if let Some(token) = token {
                         self.mod_count_after(token, &Value::Void)?;
                     }
@@ -35221,13 +35229,7 @@ impl<H: Host> Runtime<'_, H> {
         if let Some(canonical) = jdk_model::canonical_charset(name) {
             return Ok(Some(canonical));
         }
-        // `Charset.checkName`: ASCII letters and digits anywhere, and `-`,
-        // `+`, `:`, `_` and `.` after the first char; never empty.
-        let legal = !name.is_empty()
-            && name.chars().enumerate().all(|(i, c)| {
-                c.is_ascii_alphanumeric() || (i > 0 && matches!(c, '-' | '+' | ':' | '_' | '.'))
-            });
-        if legal {
+        if jdk_model::legal_charset_name(name) {
             return Ok(None);
         }
         Err(NativeError::UncaughtException {
@@ -41579,6 +41581,16 @@ impl<H: Host> Runtime<'_, H> {
                     ));
                 }
             });
+        }
+        if dispatched.is_none()
+            && op == 0xb7
+            && r.name == "<init>"
+            && let Some(receiver) = receiver.as_ref()
+            && let Some(value) = invoke_or_catch!(at, self.construct_jdk(&r, receiver, &args))
+        {
+            // What a JDK constructor checks and calls before the object is
+            // ready (`jdk_constructors.rs`).
+            dispatched = Some(value);
         }
         if dispatched.is_none()
             && let Some(receiver) = receiver.as_ref()

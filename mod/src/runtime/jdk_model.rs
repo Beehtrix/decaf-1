@@ -44,6 +44,15 @@ fn charset_value(canonical: &str) -> Value {
     Value::Ref(Some(format!("{CHARSET_PREFIX}{canonical}")))
 }
 
+/// `Charset.checkName`: ASCII letters and digits anywhere, and `-`, `+`, `:`,
+/// `_` and `.` after the first char; never empty.
+pub(crate) fn legal_charset_name(name: &str) -> bool {
+    !name.is_empty()
+        && name.chars().enumerate().all(|(i, c)| {
+            c.is_ascii_alphanumeric() || (i > 0 && matches!(c, '-' | '+' | ':' | '_' | '.'))
+        })
+}
+
 /// The canonical name `Charset.forName` resolves `name` to, matching the
 /// JDK's case-insensitive lookup over the standard charsets and their common
 /// aliases.

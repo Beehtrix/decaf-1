@@ -1,0 +1,62 @@
+quiet=fill:null:null -> null / null
+quietMessage=fill:null:null -> m / null
+quietCause=fill:null:null toString toString -> T / T
+quietWritable=fill:null:null -> m / null
+quietNotWritable=-> m / null
+quietState=fill -> m / java.lang.Error: c
+fillCallsSuper=true -> m / null
+fillBeforeNullCheck=fill -> threw java.lang.NullPointerException
+fillThrows=-> threw java.lang.IllegalStateException: no stack
+initCauseOverridden=init:java.lang.Error: c -> java.lang.Error: c / java.lang.Error: c
+setAdd=add:x add:y -> [y!, x!]
+setAddAll=addAll:2:0 -> [x, y]
+setNull=-> threw java.lang.NullPointerException: Cannot invoke "java.util.Collection.size()" because "c" is null
+linkedSetAdd=add:x add:y -> [x, y]
+treeSetAdd=add:x add:y -> [x, y]
+treeMapPut=put:k -> {k=v!}
+hashtablePut=put:k -> {k=v}
+hashtableBoth=putAll put:k -> {k=v}
+treeSetSorted=-> [x, y]
+weakPut=put:k -> {k=v}
+skipMapPut=put:k -> {k=v}
+concurrentPutAll=putAll:{k=v} -> {k=v}
+linkedListAddAll=addAll:[x, y] -> [x, y]
+linkedListNull=addAll:null -> []
+linkedListAddAllAt=addAll@0 -> [x, y]
+arrayDequeAddLast=addLast:x addLast:y -> [x, y]
+arrayListCallsNone=-> [x, y]
+hashMapCallsNone=-> {k=v}
+causeText=toString -> T
+causeTextNull=toString -> null
+causeThroughSuper=toString -> T
+causeWithMessage=-> m
+causeNull=-> null / null
+causeFails=-> threw java.lang.IllegalStateException: no text
+detailText=toString -> D / null
+detailThrowable=toString -> T
+detailValues=-> nulls5truec71.51.0E-5
+unchecked=-> java.io.IOException: i / java.io.IOException: i
+uncheckedNull=-> threw java.lang.NullPointerException
+invocationTarget=-> null / java.lang.Error: b
+undeclared=-> m / java.lang.Error: b
+initializerError=-> null / java.lang.Error: b
+indexTexts=-> Array index out of range: 3,Index out of range: 4,String index out of range: -5
+formatTexts=-> Conversion = 'q',Flags = '-',Format specifier '%s',2,Conversion = c, Flags = #
+formatNull=-> threw java.lang.NullPointerException
+fileTexts=-> f -> o: r,f: r,r,f
+uriTexts=-> why at index 2: in,why: in
+uriIndex=-> threw java.lang.IllegalArgumentException
+queueCapacities=-> threw java.lang.IllegalArgumentException; -> threw java.lang.IllegalArgumentException; -> threw java.lang.IllegalArgumentException; -> threw java.lang.IllegalArgumentException; -> 0; 
+queueCopies=-> threw java.lang.IllegalArgumentException; -> threw java.lang.NullPointerException; -> threw java.lang.IllegalArgumentException; -> threw java.lang.NullPointerException; -> [x, y]; 
+mapCapacities=-> threw java.lang.IllegalArgumentException: Illegal Capacity: -1; -> threw java.lang.IllegalArgumentException: Illegal Load: 0.0; -> threw java.lang.IllegalArgumentException: expectedMaxSize is negative: -1; -> threw java.lang.IllegalArgumentException: Illegal Initial Capacity: -1; -> threw java.lang.IllegalArgumentException: Illegal Load factor: NaN; -> threw java.lang.IllegalArgumentException; -> threw java.lang.IllegalArgumentException; 
+nullCopies=-> threw java.lang.NullPointerException: Cannot invoke "java.util.Collection.toArray()" because "c" is null; -> threw java.lang.NullPointerException: Cannot invoke "java.util.Collection.size()" because "c" is null; -> threw java.lang.NullPointerException: Cannot invoke "java.util.Map.size()" because "m" is null; -> threw java.lang.NullPointerException: Cannot invoke "java.util.Map.size()" because "map" is null; -> threw java.lang.NullPointerException: Cannot invoke "java.util.SortedSet.comparator()" because "s" is null; -> threw java.lang.NullPointerException: Cannot invoke "java.util.Collection.toArray()" because "c" is null; -> threw java.lang.NullPointerException: Cannot invoke "java.util.Map.size()" because "m" is null; -> threw java.lang.NullPointerException: Cannot read the array length because "toCopyIn" is null; 
+nullComparator=-> a
+streams=-> threw java.lang.IllegalArgumentException: Negative initial size: -1; -> threw java.lang.NullPointerException; -> threw java.lang.IllegalArgumentException: Negative buffer size; -> threw java.lang.NullPointerException; -> threw java.lang.IllegalArgumentException: Buffer size <= 0; -> threw java.lang.IllegalArgumentException: Buffer size <= 0; -> threw java.lang.NullPointerException; -> threw java.lang.NullPointerException; 
+charsets=-> threw java.lang.NullPointerException; -> threw java.lang.NullPointerException: charsetName; -> threw java.io.UnsupportedEncodingException: no charset; -> true; -> threw java.lang.NullPointerException: Null output stream; -> threw java.io.UnsupportedEncodingException: ?; -> threw java.io.UnsupportedEncodingException: ; 
+decimals=-> threw java.lang.NullPointerException: Cannot invoke "String.toCharArray()" because "val" is null; -> threw java.lang.NumberFormatException; 
+referenceText=toString -> T
+referenceRejects=-> threw java.lang.IllegalArgumentException
+referenceMessage=-> null / java.lang.Error: b
+sortedCopy=-> 1
+unknownCharset=-> true
+priorityNullElement=-> threw java.lang.NullPointerException: Cannot read field "value" because "anotherString" is null

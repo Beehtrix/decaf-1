@@ -47,6 +47,8 @@ pub(crate) enum Site {
     Virtual,
     /// `invokeinterface owner.name descriptor`.
     Interface,
+    /// `invokespecial owner.name descriptor`.
+    Special,
     /// `invokestatic owner.name descriptor`.
     Static,
     /// `instanceof owner`.
@@ -197,7 +199,7 @@ fn build_site(
             descriptor_arguments(descriptor),
             return_desc(descriptor).into(),
         ),
-        Site::Virtual | Site::Interface => {
+        Site::Virtual | Site::Interface | Site::Special => {
             let mut parameters = vec!["Ljava/lang/Object;".to_owned()];
             parameters.extend(descriptor_arguments(descriptor));
             (parameters, return_desc(descriptor).into())
@@ -221,6 +223,11 @@ fn build_site(
         Site::Virtual => {
             let index = pool.member(10, owner, name, descriptor);
             code.push(0xb6);
+            code.extend_from_slice(&index.to_be_bytes());
+        }
+        Site::Special => {
+            let index = pool.member(10, owner, name, descriptor);
+            code.push(0xb7);
             code.extend_from_slice(&index.to_be_bytes());
         }
         Site::Static => {
@@ -376,6 +383,26 @@ impl<H: Host> Runtime<'_, H> {
             return Err(NativeError::Metadata(ABANDONED.into()));
         }
         Ok(value)
+    }
+
+    /// `invokespecial owner.<init> descriptor` on an object under
+    /// construction, through a call-site frame.
+    pub(crate) fn call_constructor(
+        &mut self,
+        owner: &str,
+        descriptor: &str,
+        receiver: &Value,
+        args: &[Value],
+    ) -> Result<(), NativeError> {
+        let r = MethodRef {
+            owner: owner.to_owned(),
+            name: "<init>".to_owned(),
+            descriptor: descriptor.to_owned(),
+        };
+        let mut values = Vec::with_capacity(args.len() + 1);
+        values.push(receiver.clone());
+        values.extend_from_slice(args);
+        self.run_site(Site::Special, &r, &values).map(|_| ())
     }
 
     /// `owner.name(args)` as `invokestatic`, through a call-site frame.
