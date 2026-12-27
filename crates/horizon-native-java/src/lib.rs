@@ -14483,7 +14483,7 @@ impl Host for StdHost {
                 // or interface the call names. `addLast` and `offerFirst` match
                 // no arm below (those name descriptors the JDK's methods do not
                 // have), so a null is the only element they answer; any other
-                // stays counted.
+                // stays counted, but for `ArrayDeque.addLast`.
                 (owner, "add" | "offer" | "offerFirst" | "offerLast", "(Ljava/lang/Object;)Z")
                 | (owner, "push" | "addFirst" | "addLast", "(Ljava/lang/Object;)V")
                     if is_list_like_owner(owner)
@@ -14491,6 +14491,14 @@ impl Host for StdHost {
                         && queue_insert_rejects_null(owner, marker) =>
                 {
                     return Err(null_element_rejected());
+                }
+                ("java/util/ArrayDeque", "addLast", "(Ljava/lang/Object;)V") => {
+                    let value = Self::argument(r, args, 0)?.clone();
+                    self.mutable_collections
+                        .entry(marker.to_owned())
+                        .or_default()
+                        .push(value);
+                    return Ok(Value::Void);
                 }
                 (owner, "offer" | "offerLast" | "addLast", "(Ljava/lang/Object;)Z")
                     if is_queue_owner(owner) =>
@@ -19520,6 +19528,7 @@ fn jdk_exception_superclass(owner: &str) -> Option<&'static str> {
         | "java/nio/file/DirectoryNotEmptyException" => "java/nio/file/FileSystemException",
         "java/nio/file/ClosedWatchServiceException" => "java/lang/IllegalStateException",
         "java/io/FileNotFoundException"
+        | "java/io/UnsupportedEncodingException"
         | "java/nio/file/NoSuchFileException"
         | "java/nio/file/FileSystemException" => "java/io/IOException",
         "java/util/concurrent/ExecutionException" => "java/lang/Exception",
@@ -31601,6 +31610,17 @@ impl<H: Host> Runtime<'_, H> {
                 let builder =
                     self.invoke_string_builder(&callback.target, Some(&object), &values)?;
                 if builder.is_none()
+                    && callback.target.owner.starts_with("java/")
+                    && callback.target.owner != "java/lang/String"
+                {
+                    // The models of `new` + `invokespecial <init>`.
+                    self.call_constructor(
+                        &callback.target.owner,
+                        &callback.target.descriptor,
+                        &object,
+                        &values,
+                    )?;
+                } else if builder.is_none()
                     && string_constructors::count(self, &callback.target)?.is_none()
                 {
                     let token =

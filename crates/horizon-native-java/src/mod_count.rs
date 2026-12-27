@@ -682,6 +682,9 @@ impl<H: Host> Runtime<'_, H> {
                 r.descriptor.as_str(),
                 "()V" | "(I)V" | "(Ljava/util/Collection;)V"
             )
+            // Filled by the jar's own `addLast` (`jdk_constructors.rs`).
+            && !(r.descriptor.starts_with("(L")
+                && receiver.is_some_and(|deque| self.fills_through_add_last(deque)))
         {
             let Some(marker) = receiver.and_then(expect_ref).cloned() else {
                 return Ok(None);

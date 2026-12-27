@@ -24,27 +24,6 @@ const COUNTED: &[(&str, &[&str])] = &[
         ],
     ),
     (
-        "hashtableBoth",
-        &[
-            "java/lang/String#valueOf(Ljava/lang/Object;)Ljava/lang/String;",
-            "java/util/Hashtable#putAll(Ljava/util/Map;)V",
-        ],
-    ),
-    (
-        "treeSetSorted",
-        &[
-            "java/lang/String#valueOf(Ljava/lang/Object;)Ljava/lang/String;",
-            "java/util/TreeSet#<init>(Ljava/util/Collection;)V",
-        ],
-    ),
-    (
-        "arrayDequeAddLast",
-        &[
-            "java/lang/String#valueOf(Ljava/lang/Object;)Ljava/lang/String;",
-            "java/util/ArrayDeque#<init>(Ljava/util/Collection;)V",
-        ],
-    ),
-    (
         "sortedCopy",
         &[
             "java/util/concurrent/ConcurrentSkipListMap#<init>(Ljava/util/SortedMap;)V",

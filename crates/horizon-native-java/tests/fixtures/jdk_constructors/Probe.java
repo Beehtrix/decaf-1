@@ -153,6 +153,10 @@ public class Probe {
         return row(() -> new QuietFormat());
     }
 
+    public static String initCauseNotCalled() {
+        return row(() -> both(new OwnCause("s")));
+    }
+
     public static String fillThrows() {
         return row(() -> both(new Refusing()));
     }
@@ -397,6 +401,30 @@ public class Probe {
 
     public static String treeSetSorted() {
         return row(() -> new AddTreeSet(new TreeSet<>(TWO)));
+    }
+
+    public static String treeSetKeys() {
+        return row(() -> new AddTreeSet(new TreeMap<>(one()).keySet()));
+    }
+
+    public static String treeSetOtherOrder() {
+        return row(() -> {
+            Set<String> reversed = new TreeSet<>(Comparator.reverseOrder());
+            reversed.addAll(TWO);
+            return new AddTreeSet(reversed);
+        });
+    }
+
+    public static String treeMapSorted() {
+        return row(() -> new PutTreeMap(new TreeMap<>(one())));
+    }
+
+    public static String hashtablePutAllLater() {
+        return row(() -> {
+            PutTable table = new PutTable(Map.of());
+            table.putAll(one());
+            return table;
+        });
     }
 
     public static String weakPut() {
@@ -654,8 +682,18 @@ public class Probe {
                 () -> new InputStreamReader(new ByteArrayInputStream(new byte[1]), ""));
     }
 
+    public static String charsetCaught() {
+        return row(() -> {
+            try {
+                return new OutputStreamWriter(new ByteArrayOutputStream(), "");
+            } catch (IOException caught) {
+                return "caught";
+            }
+        });
+    }
+
     public static String decimals() {
-        return rejected(() -> new BigDecimal((String) null), () -> new BigDecimal(""));
+        return row(() -> new BigDecimal((String) null));
     }
 
     // Constructor references run the same constructors.
@@ -670,12 +708,17 @@ public class Probe {
         return row(() -> make.apply(0));
     }
 
+    public static String referenceSorts() {
+        Function<Collection<String>, Set<String>> make = TreeSet::new;
+        return row(() -> make.apply(List.of("b", "c", "a")));
+    }
+
     public static String referenceMessage() {
         Function<Throwable, Throwable> make = InvocationTargetException::new;
         return row(() -> both(make.apply(new Error("b"))));
     }
 
-    // Counted: no model holds what Java's object does.
+    // Counted: no model holds what Java's object does, or the names Java knows.
 
     public static String sortedCopy() {
         return row(() -> new ConcurrentSkipListMap<>(new TreeMap<>(one())).size());

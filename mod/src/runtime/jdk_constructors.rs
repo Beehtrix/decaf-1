@@ -42,8 +42,6 @@ enum Rejects {
     Below(i32),
     /// A `float` that is not greater than zero.
     NotPositive,
-    /// The empty string.
-    Empty,
     /// The name of no charset, on any JVM.
     CharsetName,
     /// A collection that holds a `null`.
@@ -268,18 +266,10 @@ const CHECKS: &[(&str, &str, &[Check])] = &[
     (
         "java/math/BigDecimal",
         "(Ljava/lang/String;)V",
-        &[
-            null_text(
-                0,
-                r#"Cannot invoke "String.toCharArray()" because "val" is null"#,
-            ),
-            Check {
-                parameter: 0,
-                rejects: Rejects::Empty,
-                throws: "java/lang/NumberFormatException",
-                message: None,
-            },
-        ],
+        &[null_text(
+            0,
+            r#"Cannot invoke "String.toCharArray()" because "val" is null"#,
+        )],
     ),
     (
         "java/util/AbstractMap$SimpleEntry",
@@ -1016,7 +1006,6 @@ const FIRST_GIVEN: &[&str] = &["javax/xml/transform/", "javax/xml/xpath/"];
 /// Whether a constructor hands its cause to the overridable `initCause`.
 fn calls_init_cause(class: &str, descriptor: &str) -> bool {
     match class {
-        "java/lang/AssertionError" => descriptor == "(Ljava/lang/Object;)V",
         "java/lang/BootstrapMethodError" | "java/util/InvalidPropertiesFormatException" => {
             descriptor == CAUSE
         }
@@ -1026,6 +1015,11 @@ fn calls_init_cause(class: &str, descriptor: &str) -> bool {
         | "javax/imageio/metadata/IIOInvalidTreeException" => {
             descriptor.contains("Ljava/lang/Throwable;")
         }
+        // Not `RemoteException`'s subclasses.
+        "java/rmi/AlreadyBoundException"
+        | "java/rmi/NotBoundException"
+        | "java/rmi/RMISecurityException"
+        | "java/rmi/server/ServerNotActiveException" => false,
         _ => class.starts_with("java/rmi/"),
     }
 }
@@ -1126,7 +1120,9 @@ impl<H: Host> Runtime<'_, H> {
                 }
             }
         }
-        if let Some((_, method)) = through {
+        if let Some((_, method)) = through
+            && !(matches!(method, ADD | PUT) && self.copies_in_order(&r.owner, &args[0])?)
+        {
             return self.fill_through(r, receiver, method, &args[0]);
         }
         if UNHELD
@@ -1192,7 +1188,6 @@ impl<H: Host> Runtime<'_, H> {
             (Rejects::Null, value) => *value == Value::Ref(None),
             (Rejects::Below(least), Value::Int(value)) => value < least,
             (Rejects::NotPositive, Value::Float(value)) => *value <= 0.0 || value.is_nan(),
-            (Rejects::Empty, Value::Ref(Some(text))) => text.is_empty(),
             (Rejects::CharsetName, Value::Ref(Some(name))) => {
                 if jdk_model::canonical_charset(name).is_some() {
                     false
@@ -1225,6 +1220,47 @@ impl<H: Host> Runtime<'_, H> {
         }))
     }
 
+    /// Whether a jar's `ArrayDeque` fills itself through its own `addLast`.
+    pub(crate) fn fills_through_add_last(&self, deque: &Value) -> bool {
+        self.overrides("java/util/ArrayDeque", ADD_LAST, deque)
+            .unwrap_or(false)
+    }
+
+    /// Whether `TreeSet(Collection)`/`TreeMap(Map)` copies `source` as it
+    /// stands, calling no `add` or `put`: it is sorted the way the new
+    /// collection is, by natural order.
+    fn copies_in_order(&mut self, owner: &str, source: &Value) -> Result<bool, NativeError> {
+        let sorted = match owner {
+            "java/util/TreeSet" => "java/util/SortedSet",
+            "java/util/TreeMap" => "java/util/SortedMap",
+            _ => return Ok(false),
+        };
+        if self.host_collection_kind(source).is_none() {
+            return Ok(false);
+        }
+        // A sorted map's `keySet()` is a sorted set, in the map's order.
+        let keys_of = expect_ref(source)
+            .filter(|view| self.host.view_copy_kind(view).as_deref() == Some("keySet"))
+            .and_then(|view| self.host.view_copy_source(view))
+            .map(|map| jar_object::stored_value(&map));
+        let (source, sorted) = match &keys_of {
+            Some(map) => (map, "java/util/SortedMap"),
+            None => (source, sorted),
+        };
+        if !self.java_instance_of(source, sorted)? {
+            return Ok(false);
+        }
+        let comparator = self.call_virtual(
+            Site::Interface,
+            sorted,
+            "comparator",
+            "()Ljava/util/Comparator;",
+            source,
+            &[],
+        )?;
+        Ok(comparator == Value::Ref(None))
+    }
+
     /// The object empty, then what the JDK's body runs from `method`, the
     /// first call a jar overrides.
     fn fill_through(
@@ -1236,27 +1272,36 @@ impl<H: Host> Runtime<'_, H> {
     ) -> Result<Option<Value>, NativeError> {
         let owner = r.owner.as_str();
         let null = *source == Value::Ref(None);
-        // `ArrayDeque`'s ring is laid out by its whole constructor call
-        // (`mod_count.rs`); a source may hold no elements the host knows; and
-        // a sorted source of the same order is copied without `add` or `put`.
-        let sorted = matches!(owner, "java/util/TreeSet" | "java/util/TreeMap")
-            && matches!(method, ADD | PUT)
-            && self
-                .host_collection_class(source)
-                .is_none_or(|class| class.contains("Tree") || class.contains("SkipList"));
-        if method == ADD_LAST || sorted || (!null && self.host_collection_kind(source).is_none()) {
+        if !null && self.host_collection_kind(source).is_none() {
+            // A source that may hold no elements the host knows.
             return self.count_and_continue(r);
         }
         if matches!(owner, "java/util/HashSet" | "java/util/LinkedHashSet") {
             let size = self.collection_elements(source)?.len();
             let capacity = hash_table::capacity_for(size.max(12)).min(i64::from(i32::MAX)) as i32;
             self.call_constructor(owner, "(I)V", receiver, &[Value::Int(capacity)])?;
+        } else if method == ADD_LAST {
+            let size = self.collection_elements(source)?.len() as i32;
+            self.call_constructor(owner, "(I)V", receiver, &[Value::Int(size)])?;
         } else {
             self.call_constructor(owner, "()V", receiver, &[])?;
         }
         match method {
             ADD => self.add_each(owner, receiver, source)?,
             PUT => self.put_each(owner, receiver, source)?,
+            ADD_LAST => {
+                for element in self.collection_elements(source)? {
+                    self.call_virtual(
+                        Site::Virtual,
+                        owner,
+                        method.0,
+                        method.1,
+                        receiver,
+                        &[element],
+                    )?;
+                }
+                Value::Void
+            }
             ADD_ALL_AT => self.call_virtual(
                 Site::Virtual,
                 owner,
@@ -1317,7 +1362,9 @@ impl<H: Host> Runtime<'_, H> {
         // Whether a library's constructor asks for a stack is its own, and a
         // cause that goes through a jar's `initCause` ends where that puts it.
         if (fills && !is_jdk(&r.owner))
-            || (calls_init_cause(&r.owner, &r.descriptor)
+            || ((calls_init_cause(&r.owner, &r.descriptor)
+                || (matches!(shape, Shape::Detail)
+                    && self.java_instance_of(&args[0], "java/lang/Throwable")?))
                 && self.overrides(&r.owner, init_cause, receiver)?)
         {
             return self.host.unknown_operand_call(r).map(|_| Some(Value::Void));

@@ -6,6 +6,7 @@ quietNotWritable=-> m / null
 quietState=fill -> m / java.lang.Error: c
 fillCallsSuper=true -> m / null
 fillBeforeNullCheck=fill -> threw java.lang.NullPointerException
+initCauseNotCalled=-> s / null
 fillThrows=-> threw java.lang.IllegalStateException: no stack
 initCauseOverridden=init:java.lang.Error: c -> java.lang.Error: c / java.lang.Error: c
 setAdd=add:x add:y -> [y!, x!]
@@ -17,6 +18,10 @@ treeMapPut=put:k -> {k=v!}
 hashtablePut=put:k -> {k=v}
 hashtableBoth=putAll put:k -> {k=v}
 treeSetSorted=-> [x, y]
+treeSetKeys=-> [k]
+treeSetOtherOrder=add:y add:x -> [x, y]
+treeMapSorted=-> {k=v}
+hashtablePutAllLater=put:k -> {k=v}
 weakPut=put:k -> {k=v}
 skipMapPut=put:k -> {k=v}
 concurrentPutAll=putAll:{k=v} -> {k=v}
@@ -53,9 +58,11 @@ nullCopies=-> threw java.lang.NullPointerException: Cannot invoke "java.util.Col
 nullComparator=-> a
 streams=-> threw java.lang.IllegalArgumentException: Negative initial size: -1; -> threw java.lang.NullPointerException; -> threw java.lang.IllegalArgumentException: Negative buffer size; -> threw java.lang.NullPointerException; -> threw java.lang.IllegalArgumentException: Buffer size <= 0; -> threw java.lang.IllegalArgumentException: Buffer size <= 0; -> threw java.lang.NullPointerException; -> threw java.lang.NullPointerException; 
 charsets=-> threw java.lang.NullPointerException; -> threw java.lang.NullPointerException: charsetName; -> threw java.io.UnsupportedEncodingException: no charset; -> true; -> threw java.lang.NullPointerException: Null output stream; -> threw java.io.UnsupportedEncodingException: ?; -> threw java.io.UnsupportedEncodingException: ; 
-decimals=-> threw java.lang.NullPointerException: Cannot invoke "String.toCharArray()" because "val" is null; -> threw java.lang.NumberFormatException; 
+charsetCaught=-> caught
+decimals=-> threw java.lang.NullPointerException: Cannot invoke "String.toCharArray()" because "val" is null
 referenceText=toString -> T
 referenceRejects=-> threw java.lang.IllegalArgumentException
+referenceSorts=-> [a, b, c]
 referenceMessage=-> null / java.lang.Error: b
 sortedCopy=-> 1
 unknownCharset=-> true

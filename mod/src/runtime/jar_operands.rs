@@ -515,6 +515,12 @@ impl<H: Host> Runtime<'_, H> {
         // from an override runs the JDK body as well, so `invokespecial`
         // counts too.
         if matches!(opcode, 0xb6 | 0xb7 | 0xb9)
+            && let Some(receiver) = receiver
+            && let Some(done) = self.put_all_through_put(r, receiver, args)?
+        {
+            return Ok(Some(done));
+        }
+        if matches!(opcode, 0xb6 | 0xb7 | 0xb9)
             && !r.name.starts_with('<')
             && let Some(receiver) = receiver
             && let Some(counted) = self.concrete_subclass_callback(r, receiver)
@@ -696,6 +702,40 @@ impl<H: Host> Runtime<'_, H> {
         None
     }
 
+    /// `putAll` on a jar subclass that overrides `put`, of a JDK map whose
+    /// `putAll` is a loop of `put` calls: that loop. `TreeMap`'s is not always
+    /// one ([`Self::concrete_subclass_callback`]).
+    fn put_all_through_put(
+        &mut self,
+        r: &MethodRef,
+        receiver: &Value,
+        args: &[Value],
+    ) -> Result<Option<Value>, NativeError> {
+        let [source] = args else {
+            return Ok(None);
+        };
+        if r.name != "putAll"
+            || r.descriptor != "(Ljava/util/Map;)V"
+            || self.host_collection_kind(source).is_none()
+        {
+            return Ok(None);
+        }
+        match self.concrete_subclass_hooks(receiver) {
+            Some((base, hooks))
+                if matches!(
+                    base.as_str(),
+                    "java/util/Hashtable"
+                        | "java/util/IdentityHashMap"
+                        | "java/util/WeakHashMap"
+                        | "java/util/concurrent/ConcurrentSkipListMap"
+                ) && hooks.iter().any(|hook| hook == "put") =>
+            {
+                self.put_each(&base, receiver, source).map(Some)
+            }
+            _ => Ok(None),
+        }
+    }
+
     /// `r` on a jar subclass of a concrete JDK collection, when the JDK body
     /// of `r` calls back into a method the jar overrides ([`CALLBACKS`]): the
     /// call to count, named by the JDK class. The host answers from its row,
@@ -711,17 +751,9 @@ impl<H: Host> Runtime<'_, H> {
             .iter()
             .find(|(member, _)| *member == r.name)
             .map_or(&[][..], |(_, calls)| *calls);
-        // `putAll` of these is a loop of `put` calls (`HashMap.putAll` and
-        // `ConcurrentHashMap.putAll` store directly and do not call `put`).
-        let put_all_puts = r.name == "putAll"
-            && matches!(
-                base.as_str(),
-                "java/util/TreeMap"
-                    | "java/util/Hashtable"
-                    | "java/util/IdentityHashMap"
-                    | "java/util/WeakHashMap"
-                    | "java/util/concurrent/ConcurrentSkipListMap"
-            );
+        // `TreeMap.putAll` is `AbstractMap.putAll`, a loop of `put` calls
+        // (`HashMap.putAll` stores directly and does not call `put`).
+        let tree_put_all = r.name == "putAll" && base.starts_with("java/util/TreeMap");
         // `WeakHashMap`, `IdentityHashMap`, and `EnumMap` do not override
         // `Map.compute*`/`merge` (`EnumMap` also inherits `Map.replaceAll`), so
         // JDK 25 executes `Map`'s default methods which dispatch `get`/`put`/
@@ -745,7 +777,7 @@ impl<H: Host> Runtime<'_, H> {
             .any(|hook| {
                 calls.contains(&hook.as_str())
                     || map_default_calls.contains(&hook.as_str())
-                    || (put_all_puts && hook == "put")
+                    || (tree_put_all && hook == "put")
             })
             .then(|| MethodRef {
                 owner: base,
