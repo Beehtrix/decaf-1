@@ -35249,7 +35249,7 @@ impl<H: Host> Runtime<'_, H> {
         if let Some(canonical) = jdk_model::canonical_charset(name) {
             return Ok(Some(canonical));
         }
-        if jdk_model::legal_charset_name(name) {
+        if jdk_constructors::legal_charset_name(name) {
             return Ok(None);
         }
         Err(NativeError::UncaughtException {

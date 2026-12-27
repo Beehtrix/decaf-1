@@ -489,15 +489,6 @@ pub(crate) fn instance_call(
     None
 }
 
-/// `Charset.checkName`: ASCII letters and digits anywhere, and `-`, `+`, `:`,
-/// `_` and `.` after the first char; never empty.
-pub(crate) fn legal_charset_name(name: &str) -> bool {
-    !name.is_empty()
-        && name.chars().enumerate().all(|(i, c)| {
-            c.is_ascii_alphanumeric() || (i > 0 && matches!(c, '-' | '+' | ':' | '_' | '.'))
-        })
-}
-
 fn charset_call(
     r: &MethodRef,
     canonical: &str,

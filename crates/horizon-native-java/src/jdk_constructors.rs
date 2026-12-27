@@ -1024,6 +1024,15 @@ fn calls_init_cause(class: &str, descriptor: &str) -> bool {
     }
 }
 
+/// `Charset.checkName`: ASCII letters and digits anywhere, and `-`, `+`, `:`,
+/// `_` and `.` after the first char; never empty.
+pub(crate) fn legal_charset_name(name: &str) -> bool {
+    !name.is_empty()
+        && name.chars().enumerate().all(|(i, c)| {
+            c.is_ascii_alphanumeric() || (i > 0 && matches!(c, '-' | '+' | ':' | '_' | '.'))
+        })
+}
+
 fn is_jdk(class: &str) -> bool {
     [
         "java/",
@@ -1191,7 +1200,7 @@ impl<H: Host> Runtime<'_, H> {
             (Rejects::CharsetName, Value::Ref(Some(name))) => {
                 if jdk_model::canonical_charset(name).is_some() {
                     false
-                } else if self.is_counted_string(value) || jdk_model::legal_charset_name(name) {
+                } else if self.is_counted_string(value) || legal_charset_name(name) {
                     // JDK 25 has many more charsets than the model knows.
                     return Ok(None);
                 } else {
