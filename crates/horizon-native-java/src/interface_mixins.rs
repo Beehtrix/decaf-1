@@ -3302,12 +3302,16 @@ impl RuntimeMixinIndex {
             let is_external_host_game_target =
                 !is_jar_local(target) && is_host_modelled_game_target(target);
             let config_active = config_active_for_target(target);
+            // A target the class is actually applied to: the config, side and
+            // plugin gate passed and the mixin's initialiser can run. This is
+            // narrower than the legacy `by_target` probe scan below, which also
+            // keeps jar-local and config-less host-game mixins discoverable.
+            let applied = config_active && !details.unrunnable_initializer;
             let (include_in_by_target, include_in_interface_dispatch) = if reg.is_primary {
                 if is_external_host_game_target && is_interface_injection {
                     // Host-game-object interface-injection Mixins are always strictly
                     // config-, side-, and plugin-gated and require a runnable no-arg initialiser.
-                    let active = config_active && !details.unrunnable_initializer;
-                    (active, active)
+                    (applied, applied)
                 } else if is_external_host_game_target {
                     // Accessor/invoker interfaces on host-modelled game targets keep the
                     // config-less probe scan when the jar has no Mixin configs, and obey
@@ -3321,14 +3325,13 @@ impl RuntimeMixinIndex {
                 }
             } else {
                 // Linked-jar Mixins are always config- and plugin-gated.
-                let active = config_active && !details.unrunnable_initializer;
                 (
-                    active,
-                    active && is_external_host_game_target && is_interface_injection,
+                    applied,
+                    applied && is_external_host_game_target && is_interface_injection,
                 )
             };
 
-            if include_in_by_target || include_in_interface_dispatch {
+            if applied {
                 applied_targets.insert(target.clone());
             }
             if include_in_by_target {

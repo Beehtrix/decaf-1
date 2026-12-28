@@ -1581,6 +1581,67 @@ public abstract class NestedMixin {
     );
 }
 
+/// A config-less primary jar's jar-local `@Mixin(LocalTarget.class)` class is
+/// never applied: it stays an ordinary loadable class, so `lookup()` in an
+/// ordinary method of it names the source class, not the target it was never
+/// merged into. The legacy `by_target` probe scan still lists the class.
+#[test]
+fn lookup_in_an_unapplied_jar_local_mixin_names_its_own_class() {
+    let fixture = Fixture::build(
+        "mixin-local-unapplied",
+        "RUNTIME",
+        &[
+            (
+                "demoprobe/Main.java",
+                r#"package demoprobe;
+public final class Main {
+    public void onInitialize() { LocalTarget.run(); }
+}
+"#,
+            ),
+            (
+                "demoprobe/LocalTarget.java",
+                r#"package demoprobe;
+public final class LocalTarget {
+    public static void run() { Probe.mark("target", 0); }
+}
+"#,
+            ),
+            (
+                "demo/LocalMixin.java",
+                r#"package demo;
+import demoprobe.LocalTarget;
+import java.lang.invoke.MethodHandles;
+import org.spongepowered.asm.mixin.Mixin;
+@Mixin(LocalTarget.class)
+public abstract class LocalMixin {
+    public static String caller() { return MethodHandles.lookup().toString(); }
+}
+"#,
+            ),
+        ],
+        &[],
+    );
+    let jar = fixture.load();
+    let mut host = jar.seed_host(StdHost::new());
+    let answer = jar
+        .invoke_method_with_args(
+            "demo/LocalMixin",
+            "caller",
+            "()Ljava/lang/String;",
+            None,
+            &[],
+            &mut host,
+        )
+        .unwrap();
+    assert_eq!(answer, Value::Ref(Some("demo.LocalMixin".into())));
+    assert!(
+        host.unknown_host_calls().is_empty(),
+        "{:?}",
+        host.unknown_host_calls()
+    );
+}
+
 /// The existing helper's name for a slice of marks.
 fn marks_of(calls: &[(&str, i32)]) -> Vec<(String, i32)> {
     marks(calls)
