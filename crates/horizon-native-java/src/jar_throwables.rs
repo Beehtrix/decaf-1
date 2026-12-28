@@ -223,12 +223,25 @@ impl<H: Host> Runtime<'_, H> {
         opcode: u8,
         receiver: Option<&Value>,
     ) -> Result<Option<Value>, NativeError> {
-        if !matches!(opcode, 0xb6 | 0xb9) {
-            return Ok(None);
-        }
         let Some(receiver) = receiver else {
             return Ok(None);
         };
+        // `SAXParseException.toString()` names the position before the message,
+        // for a jar subclass and its `super.toString()` too.
+        if r.name == "toString"
+            && r.descriptor == "()Ljava/lang/String;"
+            && crate::jar_object::object_class(receiver).is_some()
+            && self.known_instance_of(receiver, "org/xml/sax/SAXParseException") == Some(true)
+        {
+            let inherited = MethodRef {
+                owner: "org/xml/sax/SAXParseException".to_owned(),
+                ..r.clone()
+            };
+            return self.host.unknown_operand_call(&inherited).map(Some);
+        }
+        if !matches!(opcode, 0xb6 | 0xb9) {
+            return Ok(None);
+        }
         let Some(class) = crate::jar_object::object_class(receiver)
             .filter(|class| self.jar_throwable(class))
             .map(str::to_owned)

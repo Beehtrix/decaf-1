@@ -42,6 +42,202 @@ public class Probe {
         return made.getMessage() + " / " + made.getCause();
     }
 
+    // Sources of a copy.
+
+    static class Reversing extends TreeSet<String> {
+        Reversing(SortedSet<String> source) {
+            super(source);
+        }
+
+        @Override
+        public boolean addAll(Collection<? extends String> source) {
+            hit(comparator() == null ? "natural" : "ordered");
+            return super.addAll(source);
+        }
+    }
+
+    static class OtherIterator extends ArrayList<String> {
+        OtherIterator() {
+            add(null);
+            add("b");
+        }
+
+        @Override
+        public Iterator<String> iterator() {
+            return Arrays.asList("z").iterator();
+        }
+    }
+
+    // When a constructor takes the text, and what becomes of the cause.
+
+    static class Named extends Exception {
+        @Override
+        public String toString() {
+            hit("toString");
+            return "N";
+        }
+    }
+
+    static class LoggedError extends AssertionError {
+        LoggedError(Object detail) {
+            super(detail);
+        }
+
+        @Override
+        public Throwable fillInStackTrace() {
+            hit("fill");
+            return this;
+        }
+    }
+
+    static class LoggedBootstrap extends BootstrapMethodError {
+        LoggedBootstrap(Throwable cause) {
+            super(cause);
+        }
+
+        @Override
+        public Throwable fillInStackTrace() {
+            hit("fill");
+            return this;
+        }
+    }
+
+    static class Causing extends RuntimeException {
+        Causing(String message) {
+            super(message);
+        }
+
+        @Override
+        public Throwable fillInStackTrace() {
+            initCause(new Error("set"));
+            return this;
+        }
+    }
+
+    static class NotFound extends ClassNotFoundException {
+        NotFound(String message) {
+            super(message);
+        }
+
+        @Override
+        public Throwable fillInStackTrace() {
+            initCause(new Error("set"));
+            return this;
+        }
+    }
+
+    static class NamingCause extends javax.naming.NamingException {
+        NamingCause(String message) {
+            super(message);
+        }
+
+        @Override
+        public Throwable fillInStackTrace() {
+            initCause(new Error("set"));
+            return this;
+        }
+    }
+
+    static class CausedTwice extends BootstrapMethodError {
+        CausedTwice(Throwable cause) {
+            super(cause);
+        }
+
+        @Override
+        public Throwable fillInStackTrace() {
+            initCause(new Error("set"));
+            return this;
+        }
+    }
+
+    static class Chars implements CharSequence {
+        public int length() {
+            return 1;
+        }
+
+        public char charAt(int index) {
+            return 'q';
+        }
+
+        public CharSequence subSequence(int from, int to) {
+            return this;
+        }
+
+        @Override
+        public String toString() {
+            hit("toString");
+            return "q";
+        }
+    }
+
+    static class Due implements Delayed {
+        public long getDelay(TimeUnit unit) {
+            return 0;
+        }
+
+        public int compareTo(Delayed other) {
+            return 0;
+        }
+    }
+
+    static class Offering extends DelayQueue<Due> {
+        Offering(Collection<Due> source) {
+            super(source);
+        }
+
+        @Override
+        public boolean offer(Due due) {
+            hit("offer");
+            return super.offer(due);
+        }
+    }
+
+    static class SizedOnce extends IdentityHashMap<String, String> {
+        SizedOnce(Map<String, String> source) {
+            super(source);
+        }
+
+        @Override
+        public String put(String key, String value) {
+            hit("put");
+            return super.put(key, value);
+        }
+    }
+
+    static class Entries extends HashMap<String, String> {
+        @Override
+        public Set<Map.Entry<String, String>> entrySet() {
+            hit("entrySet");
+            return super.entrySet();
+        }
+    }
+
+    static class Compared extends TreeSet<String> {
+        @Override
+        public Comparator<? super String> comparator() {
+            hit("comparator");
+            return super.comparator();
+        }
+    }
+
+    static class Adding extends TreeSet<String> {
+        Adding(Collection<String> source) {
+            super(source);
+        }
+
+        @Override
+        public boolean add(String element) {
+            hit("add");
+            return super.add(element);
+        }
+    }
+
+    static HashMap<String, String> entry(String key, String value) {
+        HashMap<String, String> map = new HashMap<>();
+        map.put(key, value);
+        return map;
+    }
+
     // Overridable methods a throwable's constructor calls.
 
     static class Quiet extends RuntimeException {
@@ -732,9 +928,215 @@ public class Probe {
         return row(() -> new PriorityBlockingQueue<>(Arrays.asList("x", null)).size());
     }
 
+    public static String sortedSourceComparator() {
+        return row(() -> {
+            TreeSet<String> source = new TreeSet<>(Comparator.reverseOrder());
+            source.add("a");
+            source.add("c");
+            return new Reversing(source);
+        });
+    }
+
+    public static String otherIteratorCopy() {
+        return row(() -> {
+            return new LinkedBlockingQueue<String>(new OtherIterator());
+        });
+    }
+
+    public static String unorderedCopy() {
+        return row(() -> {
+            return new ArrayBlockingQueue<String>(2, false, Set.of("a", "b")).peek().length();
+        });
+    }
+
+    public static String unorderedOverflow() {
+        return row(() -> {
+            return new ArrayBlockingQueue<String>(1, false, Set.of("a", "b"));
+        });
+    }
+
+    public static String detailTextFirst() {
+        return row(() -> {
+            return both(new LoggedError(new Named()));
+        });
+    }
+
+    public static String causeTextFirst() {
+        return row(() -> {
+            return both(new LoggedBootstrap(new Named()));
+        });
+    }
+
+    public static String causeSetInFill() {
+        return row(() -> {
+            return both(new Causing("m"));
+        });
+    }
+
+    public static String causeNulledByNotFound() {
+        return row(() -> {
+            return both(new NotFound("m"));
+        });
+    }
+
+    public static String causeNulledByNaming() {
+        return row(() -> {
+            return new NamingCause("m").getCause();
+        });
+    }
+
+    public static String causeSetTwice() {
+        return row(() -> {
+            return both(new CausedTwice(new Error("t")));
+        });
+    }
+
+    public static String bracesInArgument() {
+        return row(() -> {
+            return new FormatFlagsConversionMismatchException("{1}", 'x').getMessage();
+        });
+    }
+
+    public static String parsedDataText() {
+        return row(() -> {
+            return new java.time.format.DateTimeParseException("m", new Chars(), 0).getMessage();
+        });
+    }
+
+    public static String xmlParse() {
+        return row(() -> {
+            return new javax.management.modelmbean.XMLParseException().getMessage()
+                    + new javax.management.modelmbean.XMLParseException("m").getMessage();
+        });
+    }
+
+    public static String saxMessage() {
+        return row(() -> {
+            return new org.xml.sax.SAXParseException("m", null).getMessage();
+        });
+    }
+
+    public static String saxText() {
+        return row(() -> {
+            return new org.xml.sax.SAXParseException("m", null).toString();
+        });
+    }
+
+    public static String saxPosition() {
+        return row(() -> {
+            return new org.xml.sax.SAXParseException("m", "p", "s", 3, 4).getMessage();
+        });
+    }
+
+    public static String delayNullElement() {
+        return row(() -> {
+            return new DelayQueue<Due>(Arrays.asList(new Due(), null)).size();
+        });
+    }
+
+    public static String delayOffer() {
+        return row(() -> {
+            return new Offering(List.of(new Due())).size();
+        });
+    }
+
+    public static String concurrentNullValue() {
+        return row(() -> {
+            return new ConcurrentHashMap<>(entry("a", null)).size();
+        });
+    }
+
+    public static String skipListNullKey() {
+        return row(() -> {
+            return new ConcurrentSkipListMap<>(entry(null, "1")).size();
+        });
+    }
+
+    public static String hashtableNullValue() {
+        return row(() -> {
+            return new Hashtable<>(entry("a", null)).size();
+        });
+    }
+
+    public static String emptyIdentitySource() {
+        return row(() -> {
+            return new SizedOnce(new Entries()).size();
+        });
+    }
+
+    public static String emptySortedSource() {
+        return row(() -> {
+            return new Adding(new Compared()).size();
+        });
+    }
+
+    public static String dequeAddLast() {
+        return row(() -> {
+            Deque<String> deque = new ArrayDeque<>();
+            deque.addLast("x");
+            return deque;
+        });
+    }
+
     public static void main(String[] args) throws Exception {
         for (String name : args) {
             System.out.println(name + "=" + Probe.class.getMethod(name).invoke(null));
+        }
+    }
+
+    static class KeptCause extends javax.xml.stream.XMLStreamException {
+        @Override
+        public synchronized Throwable fillInStackTrace() {
+            initCause(new IllegalStateException("kept"));
+            return this;
+        }
+    }
+
+    static class Positioned extends org.xml.sax.SAXParseException {
+        Positioned() {
+            super("m", "p", "s", 3, 4);
+        }
+    }
+
+    static class PassingPut extends java.util.concurrent.ConcurrentSkipListMap<String, String> {
+        PassingPut(java.util.Map<String, String> source) {
+            super(source);
+        }
+
+        @Override
+        public String put(String key, String value) {
+            return super.put(key, value);
+        }
+    }
+
+    public static String xmlCauseKept() {
+        Throwable cause = new KeptCause().getCause();
+        return cause == null ? "none" : cause.getMessage();
+    }
+
+    public static String saxSubclassText() {
+        return new Positioned().toString();
+    }
+
+    static class Restated extends Positioned {
+        @Override
+        public String toString() {
+            return super.toString();
+        }
+    }
+
+    public static String saxSuperText() {
+        return new Restated().toString();
+    }
+
+    public static String skipListPutNull() {
+        java.util.Map<String, String> source = new java.util.HashMap<>();
+        source.put("a", null);
+        try {
+            new PassingPut(source);
+            return "copied";
+        } catch (NullPointerException e) {
+            return "threw";
         }
     }
 }

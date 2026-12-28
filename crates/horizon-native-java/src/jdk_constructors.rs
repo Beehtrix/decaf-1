@@ -51,6 +51,8 @@ enum Rejects {
     NullWithin(usize),
     /// A collection with more elements than the `int` parameter named here.
     Overflows(usize),
+    /// A map with a null key or value.
+    NullEntry,
 }
 
 impl Check {
@@ -90,6 +92,15 @@ const fn null_element(parameter: usize) -> Check {
     Check {
         parameter,
         rejects: Rejects::NullElement,
+        throws: NPE,
+        message: None,
+    }
+}
+
+const fn null_entry(parameter: usize) -> Check {
+    Check {
+        parameter,
+        rejects: Rejects::NullEntry,
         throws: NPE,
         message: None,
     }
@@ -452,7 +463,7 @@ const CHECKS: &[(&str, &str, &[Check])] = &[
     (
         "java/util/concurrent/ConcurrentHashMap",
         MAP,
-        &[null_text(0, MAP_SIZE)],
+        &[null_text(0, MAP_SIZE), null_entry(0)],
     ),
     (
         "java/util/concurrent/ConcurrentLinkedDeque",
@@ -467,10 +478,13 @@ const CHECKS: &[(&str, &str, &[Check])] = &[
     (
         "java/util/concurrent/ConcurrentSkipListMap",
         MAP,
-        &[null_text(
-            0,
-            r#"Cannot invoke "java.util.Map.entrySet()" because "m" is null"#,
-        )],
+        &[
+            null_text(
+                0,
+                r#"Cannot invoke "java.util.Map.entrySet()" because "m" is null"#,
+            ),
+            null_entry(0),
+        ],
     ),
     (
         "java/util/concurrent/ConcurrentSkipListMap",
@@ -505,7 +519,11 @@ const CHECKS: &[(&str, &str, &[Check])] = &[
         COLLECTION,
         &[null_text(0, COLLECTION_CLASS)],
     ),
-    ("java/util/concurrent/DelayQueue", COLLECTION, &[null(0)]),
+    (
+        "java/util/concurrent/DelayQueue",
+        COLLECTION,
+        &[null(0), null_element(0)],
+    ),
     (
         "java/util/concurrent/LinkedBlockingDeque",
         "(I)V",
@@ -644,6 +662,11 @@ const FILLS: &[Fill] = &[
     ),
 ];
 
+/// `DelayQueue(Collection)` adds each element through `add`, which calls the
+/// overridable `offer`; the host's model runs neither.
+const DELAY_QUEUE: &str = "java/util/concurrent/DelayQueue";
+const OFFER: Member = ("offer", "(Ljava/util/concurrent/Delayed;)Z");
+
 /// Constructors whose model does not hold what Java's object does: the
 /// sorted copies (elements and comparator).
 const UNHELD: &[(&str, &str)] = &[
@@ -664,6 +687,9 @@ enum Shape {
     CauseOnly(usize),
     /// The arguments with these indices.
     Given { message: usize, cause: usize },
+    /// [`Shape::Plain`], unless the locator is a program object: the
+    /// constructor calls its getters.
+    Locator,
     /// `Throwable(Throwable)` for a narrower parameter that must not be null.
     CauseText,
     /// This text, `{n}` being argument `n` as string concatenation prints it,
@@ -853,6 +879,21 @@ const THROWABLES: &[(&str, &str, Shape)] = &[
         Shape::Counted,
     ),
     (
+        "javax/management/modelmbean/XMLParseException",
+        "()V",
+        text("XML Parse Exception.", &[]),
+    ),
+    (
+        "javax/management/modelmbean/XMLParseException",
+        STRING,
+        text("XML Parse Exception: {0}", &[]),
+    ),
+    (
+        "org/xml/sax/SAXParseException",
+        "(Ljava/lang/String;Lorg/xml/sax/Locator;)V",
+        Shape::Locator,
+    ),
+    (
         "java/util/DuplicateFormatFlagsException",
         STRING,
         text("Flags = '{0}'", &[0]),
@@ -1024,6 +1065,65 @@ fn calls_init_cause(class: &str, descriptor: &str) -> bool {
     }
 }
 
+/// Constructors that compute the text of their cause or detail in the
+/// argument of `super(..)`, before the stack is filled in. The others take it
+/// after `fillInStackTrace()`.
+const TEXT_BEFORE_STACK: &[(&str, &str)] = &[
+    ("java/lang/AssertionError", "(Ljava/lang/Object;)V"),
+    ("java/lang/BootstrapMethodError", CAUSE),
+    ("java/security/cert/CertPathValidatorException", CAUSE),
+    ("java/sql/BatchUpdateException", CAUSE),
+    (
+        "java/sql/BatchUpdateException",
+        "([ILjava/lang/Throwable;)V",
+    ),
+    (
+        "java/sql/SQLClientInfoException",
+        "(Ljava/util/Map;Ljava/lang/Throwable;)V",
+    ),
+    ("java/util/InvalidPropertiesFormatException", CAUSE),
+    ("javax/xml/crypto/KeySelectorException", CAUSE),
+    ("javax/xml/crypto/MarshalException", CAUSE),
+    ("javax/xml/crypto/NoSuchMechanismException", CAUSE),
+    ("javax/xml/crypto/URIReferenceException", CAUSE),
+    ("javax/xml/crypto/dsig/TransformException", CAUSE),
+    ("javax/xml/crypto/dsig/XMLSignatureException", CAUSE),
+    (
+        "javax/xml/parsers/FactoryConfigurationError",
+        "(Ljava/lang/Exception;)V",
+    ),
+    (
+        "javax/xml/transform/TransformerConfigurationException",
+        CAUSE,
+    ),
+    ("javax/xml/transform/TransformerException", CAUSE),
+    (
+        "javax/xml/transform/TransformerFactoryConfigurationError",
+        "(Ljava/lang/Exception;)V",
+    ),
+];
+
+/// Throwables (a class, or a package ending in `/`) whose constructors without
+/// a cause parameter still set the cause to null, over one that
+/// `fillInStackTrace()` set.
+const NULLS_CAUSE: &[&str] = &[
+    "java/lang/ClassNotFoundException",
+    "java/lang/ExceptionInInitializerError",
+    "java/security/cert/CertPathValidatorException",
+    "javax/management/remote/JMXProviderException",
+    "javax/naming/",
+    "javax/xml/crypto/",
+    "javax/xml/parsers/FactoryConfigurationError",
+    "javax/xml/stream/FactoryConfigurationError",
+    "javax/xml/transform/",
+];
+
+fn nulls_cause(class: &str) -> bool {
+    NULLS_CAUSE
+        .iter()
+        .any(|name| class == *name || (name.ends_with('/') && class.starts_with(name)))
+}
+
 /// `Charset.checkName`: ASCII letters and digits anywhere, and `-`, `+`, `:`,
 /// `_` and `.` after the first char; never empty.
 pub(crate) fn legal_charset_name(name: &str) -> bool {
@@ -1095,6 +1195,12 @@ impl<H: Host> Runtime<'_, H> {
             return Ok(None);
         }
         let called = |owner: &str, descriptor: &str| owner == r.owner && descriptor == r.descriptor;
+        // The host's storage of a hash collection is read below: in its order
+        // first, and whether that order is one a run would repeat.
+        for arg in args {
+            self.refresh_set_from_map(arg)?;
+        }
+        let unordered = self.order_arguments(args)?;
         // The method the constructor's copy reaches first that a jar overrides.
         let mut through = None;
         if let Some(fill) = FILLS
@@ -1108,6 +1214,12 @@ impl<H: Host> Runtime<'_, H> {
                 }
             }
         }
+        if called(DELAY_QUEUE, COLLECTION)
+            && args[0] != Value::Ref(None)
+            && self.overrides(DELAY_QUEUE, OFFER, receiver)?
+        {
+            return self.count_and_continue(r);
+        }
         // An override handed the argument itself checks it.
         let handed = through.is_some_and(|(fill, method)| {
             fill.late_null && (method == fill.all || method == ADD_ALL_AT)
@@ -1119,19 +1231,40 @@ impl<H: Host> Runtime<'_, H> {
         {
             for check in *checks {
                 // An override sees each element before it is checked.
-                if through.is_some() && matches!(check.rejects, Rejects::NullElement) {
+                if through.is_some()
+                    && matches!(check.rejects, Rejects::NullElement | Rejects::NullEntry)
+                {
                     continue;
                 }
-                match self.rejected(check, args)? {
+                match self.rejected(check, args, unordered)? {
                     Some(true) => return Err(check.thrown(args)),
                     Some(false) => {}
                     None => return self.count_and_continue(r),
                 }
             }
         }
+        // Counted: the order of a null among a priority queue's elements decides
+        // which comparison fails, and so the message; a `Hashtable` rejects a
+        // null key and a null value differently.
+        if (called("java/util/concurrent/PriorityBlockingQueue", COLLECTION)
+            && (self.overrides_iterator(&args[0]) || self.holds_null(&args[0])))
+            || (called("java/util/Hashtable", MAP) && self.holds_null(&args[0]))
+            // An override may pass a null on to `super.put` or `super.putAll`,
+            // which the host stores.
+            || (through.is_some()
+                && (called("java/util/concurrent/ConcurrentHashMap", MAP)
+                    || called("java/util/concurrent/ConcurrentSkipListMap", MAP))
+                && self.holds_null(&args[0]))
+        {
+            return self.count_and_continue(r);
+        }
         if let Some((_, method)) = through
             && !(matches!(method, ADD | PUT) && self.copies_in_order(&r.owner, &args[0])?)
         {
+            // The override would see the elements in an order no run repeats.
+            if unordered && matches!(method, ADD | PUT | ADD_LAST) {
+                return self.count_and_continue(r);
+            }
             return self.fill_through(r, receiver, method, &args[0]);
         }
         if UNHELD
@@ -1141,7 +1274,7 @@ impl<H: Host> Runtime<'_, H> {
             return self.count_and_continue(r);
         }
         if called(ARRAY_QUEUE, QUEUE_COPY) {
-            if self.host_collection_kind(&args[2]).is_none() {
+            if unordered || self.host_collection_kind(&args[2]).is_none() {
                 return self.count_and_continue(r);
             }
             // The checks passed: the elements, in the argument's order.
@@ -1154,13 +1287,6 @@ impl<H: Host> Runtime<'_, H> {
                 .invoke_instance(&copy, receiver, &args[2..])
                 .map(Some);
         }
-        // The order of a null among a priority queue's elements decides which
-        // comparison fails, and so the message.
-        if called("java/util/concurrent/PriorityBlockingQueue", COLLECTION)
-            && self.holds_null(&args[0])
-        {
-            return self.count_and_continue(r);
-        }
         Ok(None)
     }
 
@@ -1169,6 +1295,49 @@ impl<H: Host> Runtime<'_, H> {
             && self
                 .collection_elements(collection)
                 .is_ok_and(|elements| elements.contains(&Value::Ref(None)))
+    }
+
+    /// Whether a jar class made `value`, so that its methods can tell that
+    /// they ran.
+    fn is_program_object(&self, value: &Value) -> bool {
+        jar_object::object_class(value).is_some_and(|class| self.has_class(class))
+    }
+
+    /// Whether a jar collection iterates something else than the host's
+    /// storage of it.
+    fn overrides_iterator(&self, source: &Value) -> bool {
+        self.concrete_subclass_hooks(source)
+            .is_some_and(|(_, hooks)| hooks.iter().any(|hook| hook == "iterator"))
+    }
+
+    /// `putAll` of `source` through the receiver's `put`. `IdentityHashMap`
+    /// and `WeakHashMap` ask an empty one for its size only.
+    pub(crate) fn put_all_each(
+        &mut self,
+        owner: &str,
+        receiver: &Value,
+        source: &Value,
+    ) -> Result<Value, NativeError> {
+        if matches!(owner, "java/util/IdentityHashMap" | "java/util/WeakHashMap")
+            && self.holds_nothing(source)
+        {
+            return Ok(Value::Void);
+        }
+        self.put_each(owner, receiver, source)
+    }
+
+    /// Whether a host collection is empty and no jar override could say
+    /// otherwise.
+    fn holds_nothing(&self, source: &Value) -> bool {
+        self.host_collection_kind(source).is_some()
+            && !self
+                .concrete_subclass_hooks(source)
+                .is_some_and(|(_, hooks)| {
+                    hooks.iter().any(|hook| hook == "size" || hook == "isEmpty")
+                })
+            && self
+                .collection_elements(source)
+                .is_ok_and(|elements| elements.is_empty())
     }
 
     /// Whether the jar class of `receiver` overrides `owner`'s `method`.
@@ -1189,7 +1358,12 @@ impl<H: Host> Runtime<'_, H> {
 
     /// Whether `check` rejects these arguments, `None` when only the JVM's
     /// own tables could tell.
-    fn rejected(&self, check: &Check, args: &[Value]) -> Result<Option<bool>, NativeError> {
+    fn rejected(
+        &self,
+        check: &Check,
+        args: &[Value],
+        unordered: bool,
+    ) -> Result<Option<bool>, NativeError> {
         let Some(value) = args.get(check.parameter) else {
             return Ok(Some(false));
         };
@@ -1207,15 +1381,28 @@ impl<H: Host> Runtime<'_, H> {
                     true
                 }
             }
-            (Rejects::NullElement, value) => self.holds_null(value),
+            (Rejects::NullElement, value) => {
+                if self.overrides_iterator(value) {
+                    return Ok(None);
+                }
+                self.holds_null(value)
+            }
+            (Rejects::NullEntry, value) => self.holds_null(value),
             (Rejects::NullWithin(capacity) | Rejects::Overflows(capacity), value) => {
                 let (Some(Value::Int(capacity)), Some(_)) =
                     (args.get(*capacity), self.host_collection_kind(value))
                 else {
                     return Ok(Some(false));
                 };
+                if self.overrides_iterator(value) {
+                    return Ok(None);
+                }
                 let capacity = usize::try_from(*capacity).unwrap_or(0);
                 let elements = self.collection_elements(value)?;
+                // Which of the two is met first depends on the order.
+                if unordered && elements.len() > capacity && elements.contains(&Value::Ref(None)) {
+                    return Ok(None);
+                }
                 if matches!(check.rejects, Rejects::Overflows(_)) {
                     elements.len() > capacity
                 } else {
@@ -1244,7 +1431,8 @@ impl<H: Host> Runtime<'_, H> {
             "java/util/TreeMap" => "java/util/SortedMap",
             _ => return Ok(false),
         };
-        if self.host_collection_kind(source).is_none() {
+        // An empty source is copied without a look at its comparator.
+        if self.host_collection_kind(source).is_none() || self.holds_nothing(source) {
             return Ok(false);
         }
         // A sorted map's `keySet()` is a sorted set, in the map's order.
@@ -1292,12 +1480,23 @@ impl<H: Host> Runtime<'_, H> {
         } else if method == ADD_LAST {
             let size = self.collection_elements(source)?.len() as i32;
             self.call_constructor(owner, "(I)V", receiver, &[Value::Int(size)])?;
+        } else if owner == "java/util/TreeSet" && r.descriptor == SORTED_SET {
+            // `this(s.comparator())`.
+            let comparator = self.call_virtual(
+                Site::Interface,
+                "java/util/SortedSet",
+                "comparator",
+                "()Ljava/util/Comparator;",
+                source,
+                &[],
+            )?;
+            self.call_constructor(owner, "(Ljava/util/Comparator;)V", receiver, &[comparator])?;
         } else {
             self.call_constructor(owner, "()V", receiver, &[])?;
         }
         match method {
             ADD => self.add_each(owner, receiver, source)?,
-            PUT => self.put_each(owner, receiver, source)?,
+            PUT => self.put_all_each(owner, receiver, source)?,
             ADD_LAST => {
                 for element in self.collection_elements(source)? {
                     self.call_virtual(
@@ -1359,6 +1558,9 @@ impl<H: Host> Runtime<'_, H> {
             {
                 return Err(throw(NPE, None));
             }
+            Shape::Locator => args
+                .get(1)
+                .is_some_and(|locator| self.is_program_object(locator)),
             _ => false,
         };
         if unmeasured {
@@ -1378,16 +1580,39 @@ impl<H: Host> Runtime<'_, H> {
         {
             return self.host.unknown_operand_call(r).map(|_| Some(Value::Void));
         }
+        let given = |index: usize| args.get(index).cloned().unwrap_or(Value::Ref(None));
+        let parameters = descriptor_arguments(&r.descriptor);
+        // The text `super(..)` is given, where it is computed first.
+        let early = if TEXT_BEFORE_STACK
+            .iter()
+            .any(|(owner, descriptor)| *owner == r.owner && *descriptor == r.descriptor)
+        {
+            let source = parameters
+                .iter()
+                .position(|parameter| {
+                    matches!(
+                        parameter.as_str(),
+                        "Ljava/lang/Object;" | "Ljava/lang/Throwable;" | "Ljava/lang/Exception;"
+                    )
+                })
+                .map_or(Value::Ref(None), given);
+            Some(self.object_text(&source)?)
+        } else {
+            None
+        };
         // An override reads the object as it is now: no message, no cause.
         self.host.record_throwable(&marker, None);
         if self.host.throwable_message(&marker).is_none() {
             // A host that keeps no throwables answers for itself.
             return Ok(None);
         }
-        self.host.record_throwable_cause(&marker, Value::Ref(None));
         if fills {
             self.call_virtual(Site::Virtual, &r.owner, fill.0, fill.1, receiver, &[])?;
         }
+        // `initCause` inside the override: the host has a cause to keep.
+        let set_by_fill = fills
+            .then(|| self.host.recorded_throwable_cause(&marker))
+            .flatten();
         let required: &[usize] = match shape {
             Shape::AtIndex => &[0, 1],
             Shape::Text { required, .. } => required,
@@ -1402,57 +1627,71 @@ impl<H: Host> Runtime<'_, H> {
         {
             return Err(throw(IAE, None));
         }
-        let given = |index: usize| args.get(index).cloned().unwrap_or(Value::Ref(None));
+        // The cause the constructor assigns, `None` where it leaves the field.
         let (message, cause) = match shape {
-            Shape::Plain | Shape::PlainIf(_) => {
-                let parameters = descriptor_arguments(&r.descriptor);
+            Shape::Plain | Shape::PlainIf(_) | Shape::Locator => {
+                // `DateTimeParseException` keeps `parsedData.toString()`.
+                if let Some(index) = parameters
+                    .iter()
+                    .position(|parameter| parameter == "Ljava/lang/CharSequence;")
+                    && self.is_program_object(&given(index))
+                {
+                    self.object_text(&given(index))?;
+                }
                 let cause = parameters
                     .iter()
                     .position(|parameter| parameter == "Ljava/lang/Throwable;")
-                    .map_or(Value::Ref(None), given);
+                    .map(given);
                 let message = if parameters
                     .first()
                     .is_some_and(|first| first == "Ljava/lang/String;")
                 {
                     given(0)
+                } else if let Some(text) = early {
+                    text
                 } else {
-                    self.object_text(&cause)?
+                    self.object_text(cause.as_ref().unwrap_or(&Value::Ref(None)))?
                 };
                 (message, cause)
             }
-            Shape::CauseOnly(cause) => (Value::Ref(None), given(cause)),
-            Shape::Given { message, cause } => (given(message), given(cause)),
-            Shape::CauseText => (self.object_text(&given(0))?, given(0)),
+            Shape::CauseOnly(cause) => (Value::Ref(None), Some(given(cause))),
+            Shape::Given { message, cause } => (given(message), Some(given(cause))),
+            Shape::CauseText => {
+                let text = match early {
+                    Some(text) => text,
+                    None => self.object_text(&given(0))?,
+                };
+                (text, Some(given(0)))
+            }
             Shape::Detail => {
                 let detail = given(0);
-                let message = if detail == Value::Ref(None) {
-                    Value::Ref(Some("null".into()))
-                } else {
-                    self.object_text(&detail)?
+                let message = match early {
+                    _ if detail == Value::Ref(None) => Value::Ref(Some("null".into())),
+                    Some(text) => text,
+                    None => self.object_text(&detail)?,
                 };
-                let cause = if self.java_instance_of(&detail, "java/lang/Throwable")? {
-                    detail
-                } else {
-                    Value::Ref(None)
-                };
+                let cause = self
+                    .java_instance_of(&detail, "java/lang/Throwable")?
+                    .then_some(detail);
                 (message, cause)
             }
             Shape::Text { text, cause, .. } => {
-                let mut message = text.to_owned();
-                for (index, parameter) in descriptor_arguments(&r.descriptor).iter().enumerate() {
-                    let slot = format!("{{{index}}}");
-                    if text.contains(&slot) {
-                        let shown = java_value_text(&mut *self.host, &args[index], parameter)?;
-                        message = message.replace(&slot, &shown);
+                // One pass over the template: an argument may hold braces.
+                let mut message = String::new();
+                for (at, piece) in text.split(['{', '}']).enumerate() {
+                    match piece.parse::<usize>() {
+                        Ok(index) if at % 2 == 1 => message.push_str(&java_value_text(
+                            &mut *self.host,
+                            &args[index],
+                            &parameters[index],
+                        )?),
+                        _ => message.push_str(piece),
                     }
                 }
-                (
-                    Value::Ref(Some(message)),
-                    cause.map_or(Value::Ref(None), given),
-                )
+                (Value::Ref(Some(message)), cause.map(given))
             }
-            Shape::FileSystem => (file_system_message(args), Value::Ref(None)),
-            Shape::AtIndex => (at_index_message(args), Value::Ref(None)),
+            Shape::FileSystem => (file_system_message(args), None),
+            Shape::AtIndex => (at_index_message(args), None),
             Shape::Counted => unreachable!("answered above"),
         };
         refuse_unknown_value(&message)?;
@@ -1461,7 +1700,22 @@ impl<H: Host> Runtime<'_, H> {
             // A text the runtime cannot name.
             _ => return self.host.unknown_operand_call(r).map(|_| Some(Value::Void)),
         };
+        // `initCause` over a cause the override already set throws on Java, and
+        // a SAX exception without a message takes its cause's.
+        if set_by_fill.is_some()
+            && (calls_init_cause(&r.owner, &r.descriptor)
+                || (matches!(shape, Shape::Detail) && cause.is_some())
+                || (message.is_none() && r.owner.starts_with("org/xml/sax/")))
+        {
+            return self.host.unknown_operand_call(r).map(|_| Some(Value::Void));
+        }
         self.host.record_throwable(&marker, message);
+        // `record_throwable` dropped what the override's `initCause` stored.
+        let cause = cause.unwrap_or_else(|| {
+            set_by_fill
+                .filter(|_| !nulls_cause(&r.owner))
+                .unwrap_or(Value::Ref(None))
+        });
         self.host.record_throwable_cause(&marker, cause);
         Ok(Some(Value::Void))
     }

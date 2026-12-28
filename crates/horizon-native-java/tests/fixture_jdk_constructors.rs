@@ -7,12 +7,13 @@
 mod javac_fixture;
 
 use horizon_native_java::{NativeError, StdHost, Value};
+use std::collections::BTreeMap;
 
 const PROBE: &str = include_str!("fixtures/jdk_constructors/Probe.java");
 const JAVA25: &str = include_str!("fixtures/jdk_constructors/java25.txt");
 
-/// The rows that are not answered, and the calls each counts once. Every other row gives
-/// Java's answer and counts nothing.
+/// The rows that are not answered, and the calls each counts, once per time listed. Every
+/// other row gives Java's answer and counts nothing.
 const COUNTED: &[(&str, &[&str])] = &[
     (
         "initCauseOverridden",
@@ -41,6 +42,60 @@ const COUNTED: &[(&str, &[&str])] = &[
             "java/util/concurrent/PriorityBlockingQueue#size()I",
         ],
     ),
+    (
+        "otherIteratorCopy",
+        &[
+            "java/lang/String#valueOf(Ljava/lang/Object;)Ljava/lang/String;",
+            "java/util/concurrent/LinkedBlockingQueue#<init>(Ljava/util/Collection;)V",
+            "java/util/concurrent/LinkedBlockingQueue#<init>(Ljava/util/Collection;)V",
+        ],
+    ),
+    (
+        "unorderedCopy",
+        &[
+            "java/util/concurrent/ArrayBlockingQueue#<init>(IZLjava/util/Collection;)V",
+            "java/util/concurrent/ArrayBlockingQueue#<init>(IZLjava/util/Collection;)V",
+            "java/util/concurrent/ArrayBlockingQueue#<init>(IZLjava/util/Collection;)V",
+            "java/util/concurrent/ArrayBlockingQueue#peek()Ljava/lang/Object;",
+        ],
+    ),
+    (
+        "causeSetTwice",
+        &["java/lang/BootstrapMethodError#<init>(Ljava/lang/Throwable;)V"],
+    ),
+    (
+        "saxText",
+        &[
+            "java/lang/String#valueOf(Ljava/lang/Object;)Ljava/lang/String;",
+            "org/xml/sax/SAXParseException#toString()Ljava/lang/String;",
+        ],
+    ),
+    (
+        "saxSubclassText",
+        &["org/xml/sax/SAXParseException#toString()Ljava/lang/String;"],
+    ),
+    (
+        "saxSuperText",
+        &["org/xml/sax/SAXParseException#toString()Ljava/lang/String;"],
+    ),
+    (
+        "skipListPutNull",
+        &["java/util/concurrent/ConcurrentSkipListMap#<init>(Ljava/util/Map;)V"],
+    ),
+    (
+        "delayOffer",
+        &[
+            "demo/Probe$Offering#size()I",
+            "java/util/concurrent/DelayQueue#<init>(Ljava/util/Collection;)V",
+        ],
+    ),
+    (
+        "hashtableNullValue",
+        &[
+            "java/util/Hashtable#<init>(Ljava/util/Map;)V",
+            "java/util/Hashtable#size()I",
+        ],
+    ),
 ];
 
 #[test]
@@ -63,7 +118,11 @@ fn a_modelled_constructor_checks_and_calls_what_the_jdk_does() {
         let ran = match COUNTED.iter().find(|(row, _)| *row == name) {
             Some((_, want)) => {
                 counted += 1;
-                let want: Vec<(String, usize)> = want.iter().map(|c| (c.to_string(), 1)).collect();
+                let mut times = BTreeMap::new();
+                for call in *want {
+                    *times.entry(call.to_string()).or_insert(0) += 1;
+                }
+                let want: Vec<(String, usize)> = times.into_iter().collect();
                 calls == want
                     && matches!(&answer, Ok(_) | Err(NativeError::UnknownValueUsed { .. }))
             }

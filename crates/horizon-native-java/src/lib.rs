@@ -3906,6 +3906,11 @@ pub trait Host {
     /// has no throwable table, so it keeps the older message-only behavior.
     fn record_throwable_cause(&mut self, _marker: &str, _cause: Value) {}
 
+    /// The cause recorded for this throwable, if one was.
+    fn recorded_throwable_cause(&self, _marker: &str) -> Option<Value> {
+        None
+    }
+
     /// A wrapper throwable whose cause is known before its marker is created.
     fn record_wrapped_cause(&mut self, _class: &str, _message: Option<&str>, _cause: Value) {}
 
@@ -11024,6 +11029,10 @@ impl Host for StdHost {
         self.throwable_causes.insert(marker.to_owned(), Some(cause));
     }
 
+    fn recorded_throwable_cause(&self, marker: &str) -> Option<Value> {
+        self.throwable_causes.get(marker).cloned().flatten()
+    }
+
     fn record_wrapped_cause(&mut self, class: &str, message: Option<&str>, cause: Value) {
         self.throwable_causes.insert(
             wrapped_cause_key(class, &message.map(str::to_owned)),
@@ -13821,6 +13830,10 @@ impl Host for StdHost {
                 }
                 ("toString", "()Ljava/lang/String;") => {
                     let class = jar_object::marker_class_or_text(&marker);
+                    // Its own `toString` names the position before the message.
+                    if class == "org/xml/sax/SAXParseException" {
+                        return self.unknown_host_call(r);
+                    }
                     // `getClass().getName()`: the binary name, package included.
                     let class = class.replace('/', ".");
                     let Some(Some(message)) = self.throwable_messages.get(&marker) else {
@@ -14492,7 +14505,12 @@ impl Host for StdHost {
                 {
                     return Err(null_element_rejected());
                 }
-                ("java/util/ArrayDeque", "addLast", "(Ljava/lang/Object;)V") => {
+                (owner, "addLast", "(Ljava/lang/Object;)V")
+                    if owner == "java/util/ArrayDeque"
+                        || (owner == "java/util/Deque"
+                            && jar_object::marker_class_or_text(marker)
+                                == "java/util/ArrayDeque") =>
+                {
                     let value = Self::argument(r, args, 0)?.clone();
                     self.mutable_collections
                         .entry(marker.to_owned())

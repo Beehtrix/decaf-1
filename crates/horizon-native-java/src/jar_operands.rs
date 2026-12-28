@@ -676,7 +676,7 @@ impl<H: Host> Runtime<'_, H> {
     /// A jar object whose class extends a concrete JDK collection or map
     /// (`extends ArrayList`, `extends LinkedHashMap`): that JDK class, and the
     /// names of the methods the jar chain declares (its overrides).
-    fn concrete_subclass_hooks(&self, value: &Value) -> Option<(String, Vec<String>)> {
+    pub(crate) fn concrete_subclass_hooks(&self, value: &Value) -> Option<(String, Vec<String>)> {
         let class = crate::jar_object::object_class(value)?;
         if self.host.models_class(class) || jvm_dispatch::library_modelled(class) {
             return None;
@@ -730,7 +730,7 @@ impl<H: Host> Runtime<'_, H> {
                         | "java/util/concurrent/ConcurrentSkipListMap"
                 ) && hooks.iter().any(|hook| hook == "put") =>
             {
-                self.put_each(&base, receiver, source).map(Some)
+                self.put_all_each(&base, receiver, source).map(Some)
             }
             _ => Ok(None),
         }
