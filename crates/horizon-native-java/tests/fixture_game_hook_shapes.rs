@@ -614,6 +614,40 @@ fn lookup_in_mixin_callback_records_the_merged_target() {
     );
 }
 
+// A config-less jar's interface-injection `@Mixin(Player.class)` class is
+// never applied (the host-game-object interface gate keeps it off), so an
+// ordinary static method in it runs as its own class, not as the target.
+#[test]
+fn lookup_in_an_unapplied_interface_mixin_names_its_own_class() {
+    let fixture = Fixture::build_with(
+        "lookup-unapplied",
+        &[],
+        &[(
+            "UnappliedMixin",
+            "package demo;\nimport net.minecraft.world.entity.player.Player;\nimport org.spongepowered.asm.mixin.Mixin;\n@Mixin(Player.class) public class UnappliedMixin implements Runnable {\n    public void run() {}\n    public static String caller() { return java.lang.invoke.MethodHandles.lookup().toString(); }\n}\n",
+        )],
+        &[],
+    );
+    let jar = fixture.load();
+    let mut host = jar.seed_host(StdHost::new());
+    let answer = jar
+        .invoke_method_with_args(
+            "demo/UnappliedMixin",
+            "caller",
+            "()Ljava/lang/String;",
+            None,
+            &[],
+            &mut host,
+        )
+        .unwrap();
+    assert_eq!(answer, Value::Ref(Some("demo.UnappliedMixin".into())));
+    assert!(
+        host.unknown_host_calls().is_empty(),
+        "{:?}",
+        host.unknown_host_calls()
+    );
+}
+
 // Config plugins (an answering plugin, a declined Mixin, a plugin whose
 // apply hook does work) are covered by `fixture_mixin_plugins.rs`, against
 // the real `IMixinConfigPlugin` descriptors.

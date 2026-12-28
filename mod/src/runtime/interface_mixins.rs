@@ -294,6 +294,9 @@ struct ActiveInterfaceMixin {
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 struct MixinClassMeta {
     targets: Vec<String>,
+    /// Targets the class is actually applied to (config, side and plugin gate
+    /// passed): the targets its methods are merged into at runtime.
+    applied_targets: BTreeSet<String>,
     active_interface_targets: BTreeSet<String>,
     added_instance_fields: BTreeSet<(String, String)>,
     shadow_fields: BTreeSet<(String, String)>,
@@ -2792,19 +2795,21 @@ impl<H: Host> Runtime<'_, H> {
     /// The class a `MethodHandles.lookup()` call in `frame_class` records as its
     /// caller.
     ///
-    /// Mixin merges a `@Mixin` class's methods into its target, so code in a
-    /// mixin frame runs inside the target class: the caller is the mixin's
-    /// target, never the mixin's own binary name. A mixin whose target is not
-    /// one class (no target, several targets, or a class real Mixin rejects)
-    /// leaves the caller unknown (`None`). Any other class is its own caller
-    /// when the runtime holds it.
+    /// Mixin merges a `@Mixin` class's methods into its target, so code in an
+    /// applied mixin frame runs inside the target class: the caller is the
+    /// mixin's target, never the mixin's own binary name. A mixin whose target
+    /// is not one class (no target, several targets, or a class real Mixin
+    /// rejects) leaves the caller unknown (`None`). A mixin the config, side
+    /// or plugin gate keeps off its target is an ordinary class: it is its own
+    /// caller when the runtime holds it.
     pub(crate) fn lookup_caller_class(&self, frame_class: &str) -> Option<String> {
         if let Some(meta) = self.runtime_mixin_index().meta.get(frame_class) {
             if meta.invalid.is_some() {
                 return None;
             }
             return match meta.targets.as_slice() {
-                [target] => Some(target.clone()),
+                [target] if meta.applied_targets.contains(target) => Some(target.clone()),
+                [_] => self.class(frame_class).map(|_| frame_class.to_owned()),
                 _ => None,
             };
         }
@@ -3248,6 +3253,7 @@ impl RuntimeMixinIndex {
             return;
         };
         let is_interface_injection = !details.is_interface && !details.interfaces.is_empty();
+        let mut applied_targets = BTreeSet::new();
         let mut active_interface_targets = BTreeSet::new();
         // A class real Mixin rejects (`InvalidMixinException`) is applied to no target:
         // it adds no interface, takes no part in type checks or dispatch, and appends no
@@ -3287,6 +3293,9 @@ impl RuntimeMixinIndex {
                 )
             };
 
+            if include_in_by_target || include_in_interface_dispatch {
+                applied_targets.insert(target.clone());
+            }
             if include_in_by_target {
                 let mixins = self.by_target.entry(target.clone()).or_default();
                 if !mixins.contains(&details.mixin) {
@@ -3309,6 +3318,7 @@ impl RuntimeMixinIndex {
             details.mixin,
             MIXIN_META.intern(MixinClassMeta {
                 targets: details.targets,
+                applied_targets,
                 active_interface_targets,
                 added_instance_fields: details.added_instance_fields,
                 shadow_fields: details.shadow_fields,
