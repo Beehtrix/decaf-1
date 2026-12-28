@@ -61,7 +61,8 @@ mod boxed;
 pub mod brigadier;
 mod call_log;
 mod callback_marker;
-mod charset_decoder;
+mod charset_codec;
+mod charset_coder;
 mod checkcast;
 mod class_init;
 mod class_precedence;
@@ -347,6 +348,7 @@ mod stream_codec;
 #[cfg(test)]
 #[path = "stream_codec_tests.rs"]
 mod stream_codec_tests;
+mod stream_coder;
 mod stream_pipeline;
 mod string_code_points;
 mod string_constructors;
@@ -3721,6 +3723,12 @@ pub trait Host {
         None
     }
 
+    /// Which opening of a jar resource the stream marker is, and the bytes it has left,
+    /// without consuming them. `None` for anything else, and for a host with no stream table.
+    fn resource_stream_peek(&self, _marker: &str) -> Option<(u64, &[u8])> {
+        None
+    }
+
     /// Whether a game object marker is an instance of `wanted`, when the host
     /// knows that object's class chain; `None` leaves the interpreter's answer.
     fn game_instance_of(&self, _marker: &str, _wanted: &str) -> Option<bool> {
@@ -4457,6 +4465,8 @@ pub struct StdHost {
     next_placement_handle: u64,
     /// Open resource streams: the shared payload and the read position.
     resource_streams: BTreeMap<String, (ResourceBytes, usize)>,
+    /// How often each resource stream marker was opened again after the seeding.
+    resource_openings: BTreeMap<String, u64>,
     resource_marks: BTreeMap<String, usize>,
     /// Explicitly seeded class names exposed through `ClassLoader.loadClass`.
     /// Values are class markers, and no host classpath or filesystem lookup is
@@ -4703,8 +4713,6 @@ pub struct StdHost {
     /// ones (`java_immutable.rs`); `list_equality.rs` runs their
     /// null-hostile `List12`/`ListN` rules.
     jdk_list_of: std::collections::BTreeSet<String>,
-    /// UTF-8 decoders `Charset.newDecoder` made (`charset_decoder.rs`).
-    charset_decoders: BTreeMap<String, charset_decoder::DecoderState>,
     /// `Collections.synchronized*` views and the collection each wraps
     /// (`synchronized_views.rs`).
     synchronized_views: BTreeMap<String, Value>,
@@ -5075,6 +5083,7 @@ impl StdHost {
             placement_arrays: BTreeMap::new(),
             next_placement_handle: 0,
             resource_streams: BTreeMap::new(),
+            resource_openings: BTreeMap::new(),
             resource_marks: BTreeMap::new(),
             classes: BTreeMap::new(),
             linked_classes: Arc::default(),
@@ -5170,7 +5179,6 @@ impl StdHost {
             voxel_shapes: BTreeMap::new(),
             array_views: Default::default(),
             jdk_list_of: std::collections::BTreeSet::new(),
-            charset_decoders: BTreeMap::new(),
             synchronized_views: BTreeMap::new(),
             reversed_views: BTreeMap::new(),
             hash_tables: BTreeMap::new(),
@@ -6227,6 +6235,7 @@ impl StdHost {
         if r.name.ends_with("AsStream") {
             let bytes = bytes.clone()?;
             self.resource_streams.insert(marker.clone(), (bytes, 0));
+            *self.resource_openings.entry(marker.clone()).or_default() += 1;
         }
         Some(Ok(Value::Ref(Some(marker))))
     }
@@ -6266,6 +6275,7 @@ impl StdHost {
                 return self.unknown_host_call(r);
             };
             self.resource_streams.insert(marker.clone(), (bytes, 0));
+            *self.resource_openings.entry(marker.clone()).or_default() += 1;
         }
         Ok(Value::Ref(Some(marker)))
     }
@@ -9340,7 +9350,12 @@ impl StdHost {
                         .insert(marker.to_owned(), features);
                 }
                 let Some(properties) = self.item_property_builders.get(builder).cloned() else {
-                    return Ok(None);
+                    // As for `Item` and `Block` below: still this model's constructor.
+                    return Ok((r.descriptor
+                        == format!(
+                            "(Lnet/minecraft/world/level/block/Block;{ITEM_PROPERTIES_DESC})V"
+                        ))
+                    .then_some(Value::Void));
                 };
                 if self.item_property_builders.contains_key(marker)
                     || self.item_property_builders.len() < MAX_PROPERTY_BUILDERS
@@ -9368,7 +9383,14 @@ impl StdHost {
                     &mut self.item_property_builders
                 };
                 let Some(properties) = builders.get(builder).cloned() else {
-                    return Ok(None);
+                    // A builder past `MAX_PROPERTY_BUILDERS` has no recorded settings.
+                    // The constructor is still this model's: no opaque call (#720).
+                    let descriptor = if is_block {
+                        BLOCK_PROPERTIES_DESC
+                    } else {
+                        ITEM_PROPERTIES_DESC
+                    };
+                    return Ok((r.descriptor == format!("({descriptor})V")).then_some(Value::Void));
                 };
                 let copied = is_block
                     && self.block_copied_properties.contains(builder)
@@ -10839,6 +10861,12 @@ impl Host for StdHost {
         ))
     }
 
+    fn resource_stream_peek(&self, marker: &str) -> Option<(u64, &[u8])> {
+        let (bytes, index) = self.resource_streams.get(marker)?;
+        let opening = self.resource_openings.get(marker).copied().unwrap_or(0);
+        Some((opening, bytes.get(*index..).unwrap_or_default()))
+    }
+
     fn resource_stream_text(&mut self, marker: &str) -> Option<String> {
         let (bytes, index) = self.resource_streams.get_mut(marker)?;
         let text = String::from_utf8_lossy(&bytes[*index..]).into_owned();
@@ -11139,8 +11167,8 @@ impl Host for StdHost {
         if let Some(value) = self.neoforge_loader_static(r) {
             return Ok(value);
         }
-        // `CodingErrorAction`'s constants (`charset_decoder.rs`).
-        if let Some(value) = Self::coding_error_action_static(r) {
+        // `CodingErrorAction`'s constants (`host_jdk_constant.rs`).
+        if let Some(value) = host_jdk_constant::coding_error_action_static(r) {
             return Ok(value);
         }
         // `Character.UnicodeBlock` constants (`jdk_character.rs`).
@@ -13543,10 +13571,6 @@ impl Host for StdHost {
         // The loading stages' event objects (`neoforge_lifecycle.rs`).
         if let Some(value) = self.neoforge_lifecycle_instance(r, receiver, args) {
             return Ok(value);
-        }
-        // UTF-8 decoders and their error actions (`charset_decoder.rs`).
-        if let Some(value) = self.charset_decoder_call(r, receiver, args) {
-            return value;
         }
         // A synchronized view runs every call on what it wraps
         // (`synchronized_views.rs`). For `subList`, delegate to the wrapped
@@ -18031,18 +18055,11 @@ impl Host for StdHost {
                     }
                     return Ok(Value::Ref(Some(value_text(receiver))));
                 }
-                // A constructor the host does not model still leaves the
-                // object `new` made (its marker); what the object then does is
-                // a call of its own and is counted there. `super()` into
-                // `Object.<init>` and friends is the common case.
-                if r.name == "<init>" {
-                    if matches!(
-                        r.owner.as_str(),
-                        "java/util/concurrent/atomic/AtomicReference"
-                            | "java/util/concurrent/atomic/AtomicReferenceArray"
-                    ) {
-                        return self.unknown_host_call(r);
-                    }
+                // `new` has already made the object (its marker). A constructor no
+                // model answered runs code nobody here can see, so it is counted and
+                // taints what it can reach (#720). `super()` into `Object` and the
+                // other constructors that do nothing a program can see are exact.
+                if r.name == "<init>" && pure_jdk::constructor_is_no_op(r, receiver, args) {
                     return Ok(Value::Void);
                 }
                 // Any other unmodelled instance call is an unknown host call,
@@ -19515,6 +19532,15 @@ fn jdk_exception_superclass(owner: &str) -> Option<&'static str> {
         gson_tree::parse::JSON_SYNTAX_EXCEPTION => "com/google/gson/JsonParseException",
         "com/google/gson/JsonParseException" => "java/lang/RuntimeException",
         gson_tree::parse::MALFORMED_JSON_EXCEPTION => "java/io/IOException",
+        // The coders' failures (`charset_coder.rs`).
+        "java/nio/charset/MalformedInputException"
+        | "java/nio/charset/UnmappableCharacterException" => {
+            "java/nio/charset/CharacterCodingException"
+        }
+        "java/nio/charset/CharacterCodingException" => "java/io/IOException",
+        "java/nio/BufferUnderflowException" | "java/nio/BufferOverflowException" => {
+            "java/lang/RuntimeException"
+        }
         "java/lang/NumberFormatException"
         | "java/nio/charset/UnsupportedCharsetException"
         | "java/nio/charset/IllegalCharsetNameException" => "java/lang/IllegalArgumentException",
@@ -26956,7 +26982,7 @@ impl NativeJar {
             io_writer_sinks: BTreeMap::new(),
             io_paths,
             io_files,
-            io_file_bytes,
+            io_file_bytes: io_file_bytes.into(),
             io_dirs,
             watch: watch_service::WatchState::default(),
             annotations: BTreeMap::new(),
@@ -27222,7 +27248,7 @@ impl NativeJar {
             io_writer_sinks: BTreeMap::new(),
             io_paths,
             io_files,
-            io_file_bytes,
+            io_file_bytes: io_file_bytes.into(),
             io_dirs,
             watch: watch_service::WatchState::default(),
             annotations: BTreeMap::new(),
@@ -27341,7 +27367,7 @@ impl NativeJar {
             io_writer_sinks: BTreeMap::new(),
             io_paths,
             io_files,
-            io_file_bytes,
+            io_file_bytes: io_file_bytes.into(),
             io_dirs,
             watch: watch_service::WatchState::default(),
             annotations: BTreeMap::new(),
@@ -27611,7 +27637,7 @@ impl NativeJar {
             io_writer_sinks: BTreeMap::new(),
             io_paths,
             io_files,
-            io_file_bytes,
+            io_file_bytes: io_file_bytes.into(),
             io_dirs,
             watch: watch_service::WatchState::default(),
             annotations: BTreeMap::new(),
@@ -29898,7 +29924,7 @@ struct Runtime<'a, H: Host> {
     /// Charset-independent bytes committed for each virtual file. Text is
     /// retained separately for the reader model; File.length() uses these
     /// bytes, as the JDK does.
-    io_file_bytes: BTreeMap<String, Vec<u8>>,
+    io_file_bytes: stream_coder::FileBytes,
     /// The virtual file each `java.io.File`, stream, reader or writer marker
     /// names, keyed by the marker.
     io_paths: BTreeMap<String, String>,
@@ -30159,7 +30185,7 @@ impl<H: Host> Runtime<'_, H> {
         self.host.store_persistent_io_state(
             std::mem::take(&mut self.io_paths),
             std::mem::take(&mut self.io_files),
-            std::mem::take(&mut self.io_file_bytes),
+            std::mem::take(&mut *self.io_file_bytes),
             std::mem::take(&mut self.io_dirs),
         )
     }
@@ -31531,6 +31557,12 @@ impl<H: Host> Runtime<'_, H> {
             // more value than the target declares is a receiver.
             let mut values = callback.captures.clone();
             values.extend_from_slice(args);
+            // A constructor reference is guarded once its object exists (below).
+            if callback.target.name != "<init>"
+                && let Some(value) = self.guard_operands(&callback.target, None, &values, false)?
+            {
+                return Ok(Some(value));
+            }
             let expected = arg_count(&callback.target.descriptor);
             let is_static = match callback.ref_kind {
                 Some(kind) => kind == 6,
@@ -31576,7 +31608,13 @@ impl<H: Host> Runtime<'_, H> {
                 if let Some(answer) = token.as_ref().and_then(|token| token.answer.clone()) {
                     return Ok(Some(answer));
                 }
-                let value = self.host.invoke(&callback.target, &values)?;
+                // `Objects::equals`, `Objects::hashCode` and the like compare and hash
+                // as the direct call does; the host alone would go by the handles.
+                let value =
+                    match self.invoke_object_methods(&callback.target, 0xb8, None, &values)? {
+                        Some(value) => value,
+                        None => self.host.invoke(&callback.target, &values)?,
+                    };
                 if let Some(token) = token {
                     self.mod_count_after(token, &value)?;
                 }
@@ -31610,6 +31648,12 @@ impl<H: Host> Runtime<'_, H> {
                     return Ok(Some(serializer));
                 }
                 let object = self.new_object(&callback.target.owner);
+                if self
+                    .guard_operands(&callback.target, Some(&object), &values, true)?
+                    .is_some()
+                {
+                    return Ok(Some(object));
+                }
                 // `TreeSet::new`, `ConcurrentSkipListMap::new`.
                 if self
                     .invoke_tree_collection(&callback.target, 0xb7, Some(&object), &values)?
@@ -31827,6 +31871,13 @@ impl<H: Host> Runtime<'_, H> {
             // `Base64.getEncoder()::encodeToString`, `Base64.Decoder::decode`: the encoder's
             // or decoder's own model, as the direct call runs it (`jdk_base64.rs`).
             if let Some(value) = jdk_base64::invoke(self, &callback.target, Some(&receiver), &rest)?
+            {
+                return Ok(Some(value));
+            }
+            // `encoder::canEncode`: the coder's own model (`charset_coder.rs`).
+            if callback.target.owner.starts_with("java/nio/")
+                && let Some(value) =
+                    charset_coder::invoke(self, &callback.target, Some(&receiver), &rest)?
             {
                 return Ok(Some(value));
             }
@@ -35644,6 +35695,7 @@ impl<H: Host> Runtime<'_, H> {
         }
         self.io_stream_paths
             .insert(marker.to_owned(), path.to_owned());
+        self.note_stream_opened(marker);
         Ok(())
     }
 
@@ -36145,8 +36197,10 @@ impl<H: Host> Runtime<'_, H> {
                                 self.watch_whole_write(&path, bytes.is_empty());
                                 self.io_store_bytes(path, bytes)?;
                             }
-                            // Lines (`write(Path, Iterable)`) never reach the model's text.
+                            // Lines (`write(Path, Iterable)`) never reach the model's text:
+                            // counted. The file is still made, and the path still answered.
                             None => {
+                                self.host.unknown_operand_call(r)?;
                                 self.watch_change(&path, watch_service::Change::Unmodelled);
                                 self.io_store_file(path, text)?;
                             }
@@ -36428,6 +36482,20 @@ impl<H: Host> Runtime<'_, H> {
                 let Some(marker) = receiver_marker else {
                     return Ok(None);
                 };
+                // The reader decodes UTF-8 only, over a decoder that is new: a decoder of another
+                // charset, one whose state cannot be read or is not `RESET`, or one another reader
+                // already took, is left to the host, which counts it (`charset_coder.rs`).
+                // The reader does not follow the decoder's actions and replacement, so it is counted
+                // over input that may not be UTF-8: there the JDK's read throws
+                // `MalformedInputException` for a `REPORT` decoder (the default), drops the bytes
+                // for `IGNORE` and puts `replaceWith`'s text in their place.
+                if args
+                    .get(1)
+                    .is_some_and(|decoder| charset_coder::reader_refuses_decoder(self, decoder))
+                {
+                    return Ok(None);
+                }
+                let decoder = args.get(1).filter(|value| charset_coder::is_decoder(value));
                 let text = match args.first().and_then(expect_ref) {
                     Some(stream) => match self.string_readers.get(stream).cloned() {
                         Some(text) => text,
@@ -36435,15 +36503,47 @@ impl<H: Host> Runtime<'_, H> {
                         // config loader's `getResourceAsStream` reaches Gson.
                         // A stream the host holds no text for is not empty:
                         // the reader is left to the host, which counts it.
-                        None => match self.host.resource_stream_text(stream) {
-                            Some(text) => text,
-                            None => return Ok(None),
-                        },
+                        None => {
+                            // A resource's text has a U+FFFD where a byte was not UTF-8, so a
+                            // decoder reader takes only text without one. Looked at before the
+                            // stream is drained: a counted constructor leaves it as it was.
+                            if decoder.is_some()
+                                && self.host.resource_stream_peek(stream).is_some_and(
+                                    |(_, rest)| String::from_utf8_lossy(rest).contains('\u{fffd}'),
+                                )
+                            {
+                                return self.host.unknown_operand_call(r).map(Some);
+                            }
+                            match self.host.resource_stream_text(stream) {
+                                Some(text) => text,
+                                None => return Ok(None),
+                            }
+                        }
                     },
                     // `Reader(Object lock)` throws a bare NPE for a `null`
                     // stream (#257's review); any other operand is not ours.
                     None => return null_reader_operand(args),
                 };
+                if let Some(decoder) = decoder
+                    && let Some(stream) = args.first().and_then(expect_ref).cloned()
+                {
+                    // A file's stream is decided on the bytes it has still to read, which must be
+                    // the text the reader serves: that text may be what a writer was given in
+                    // another charset, or what the file held when the stream was opened, and it
+                    // starts at the file's start. No file may have changed since the open.
+                    if let Some(path) = self.io_stream_paths.get(&stream) {
+                        let position = self.io_stream_positions.get(&stream).copied();
+                        let exact = self.io_file_bytes.get(path).is_some_and(|bytes| {
+                            let rest = bytes.get(position.unwrap_or(0)..);
+                            rest.unwrap_or_default() == text.as_bytes()
+                        });
+                        if !exact || !self.files_unchanged_since(&stream) {
+                            return self.host.unknown_operand_call(r).map(Some);
+                        }
+                    }
+                    charset_coder::claim_decoder_for_reader(self, decoder);
+                    self.claim_stream_for_reader(&marker, &stream);
+                }
                 self.string_readers.insert(marker, text);
                 Ok(Some(Value::Void))
             }
@@ -36461,8 +36561,12 @@ impl<H: Host> Runtime<'_, H> {
                 let Some(text) = self.string_readers.remove(reader) else {
                     return Ok(None);
                 };
+                self.move_decoder_reader(reader, &marker);
                 if let Some(length) = self.io_reader_errors.remove(reader) {
                     self.io_reader_errors.insert(marker.clone(), length);
+                }
+                if self.reader_positions_unknown.remove(reader) {
+                    self.reader_positions_unknown.insert(marker.clone());
                 }
                 self.string_readers.insert(marker, text);
                 Ok(Some(Value::Void))
@@ -37133,6 +37237,11 @@ impl<H: Host> Runtime<'_, H> {
                             let mut remaining = text.encode_utf16().collect::<Vec<_>>();
                             remaining.drain(..consumed.min(remaining.len()));
                             *text = String::from_utf16_lossy(&remaining);
+                            // The JDK's next unit is the pair's low surrogate, which a `String`
+                            // cannot hold: the reader's position is unknown from here, counted.
+                            if consumed == 2 {
+                                self.reader_positions_unknown.insert(marker.clone());
+                            }
                             Value::Int(first as i32)
                         }
                         _ => Value::Int(-1),
@@ -38804,12 +38913,17 @@ impl<H: Host> Runtime<'_, H> {
                         prefix,
                         suffix,
                     } => {
-                        let text = values
-                            .iter()
-                            .map(value_text)
-                            .collect::<Vec<_>>()
-                            .join(&delimiter);
-                        Value::Ref(Some(format!("{prefix}{text}{suffix}")))
+                        // A `CharBuffer` element's text is not one `value_text` has.
+                        if values.iter().any(charset_coder::is_char_buffer) {
+                            self.host.unknown_operand_call(r)?
+                        } else {
+                            let text = values
+                                .iter()
+                                .map(value_text)
+                                .collect::<Vec<_>>()
+                                .join(&delimiter);
+                            Value::Ref(Some(format!("{prefix}{text}{suffix}")))
+                        }
                     }
                     host_collector::Builtin::ToMap { .. } => {
                         return self.collect_to_map(&collector, &values);
@@ -41341,6 +41455,16 @@ impl<H: Host> Runtime<'_, H> {
         {
             dispatched = Some(value);
         }
+        // The stream and coder constructors' arguments, a decoder reader's stream and a
+        // `CharBuffer` given as a `CharSequence` (`stream_coder.rs`).
+        if dispatched.is_none()
+            && let Some(value) = invoke_or_catch!(
+                at,
+                self.guard_operands(&r, receiver.as_ref(), &args, op == 0xb7)
+            )
+        {
+            dispatched = Some(value);
+        }
         // SetFromMap inherits AbstractSet.equals. Handle it at
         // the runtime boundary so an argument whose class is a
         // jar implementation of Set is checked through its own
@@ -41374,6 +41498,17 @@ impl<H: Host> Runtime<'_, H> {
             && r.owner.starts_with("java/util/Base64")
             && let Some(value) =
                 invoke_or_catch!(at, jdk_base64::invoke(self, &r, receiver.as_ref(), &args))
+        {
+            dispatched = Some(value);
+        }
+        // `Charset.newEncoder()`/`newDecoder()`, the coders and the buffers they code through
+        // (`charset_coder.rs`).
+        if dispatched.is_none()
+            && r.owner.starts_with("java/nio/")
+            && let Some(value) = invoke_or_catch!(
+                at,
+                charset_coder::invoke(self, &r, receiver.as_ref(), &args)
+            )
         {
             dispatched = Some(value);
         }
@@ -49186,7 +49321,7 @@ mod tests {
             io_stream_positions: BTreeMap::new(),
             io_writer_charsets: BTreeMap::new(),
             io_writer_sinks: BTreeMap::new(),
-            io_file_bytes: BTreeMap::new(),
+            io_file_bytes: Default::default(),
             io_paths: BTreeMap::new(),
             io_files: BTreeMap::new(),
             io_dirs: BTreeSet::new(),
@@ -49276,7 +49411,7 @@ mod tests {
             io_stream_positions: BTreeMap::new(),
             io_writer_charsets: BTreeMap::new(),
             io_writer_sinks: BTreeMap::new(),
-            io_file_bytes: BTreeMap::new(),
+            io_file_bytes: Default::default(),
             io_paths: BTreeMap::new(),
             io_files: BTreeMap::new(),
             io_dirs: BTreeSet::new(),
@@ -56642,7 +56777,7 @@ mandatory = true
             io_stream_positions: BTreeMap::new(),
             io_writer_charsets: BTreeMap::new(),
             io_writer_sinks: BTreeMap::new(),
-            io_file_bytes: BTreeMap::new(),
+            io_file_bytes: Default::default(),
             io_paths: BTreeMap::new(),
             io_files: BTreeMap::new(),
             io_dirs: BTreeSet::new(),
@@ -56881,7 +57016,7 @@ mandatory = true
             io_stream_positions: BTreeMap::new(),
             io_writer_charsets: BTreeMap::new(),
             io_writer_sinks: BTreeMap::new(),
-            io_file_bytes: BTreeMap::new(),
+            io_file_bytes: Default::default(),
             io_paths: BTreeMap::new(),
             io_files: BTreeMap::new(),
             io_dirs: BTreeSet::new(),
@@ -57088,7 +57223,7 @@ mandatory = true
             io_stream_positions: BTreeMap::new(),
             io_writer_charsets: BTreeMap::new(),
             io_writer_sinks: BTreeMap::new(),
-            io_file_bytes: BTreeMap::new(),
+            io_file_bytes: Default::default(),
             io_paths: BTreeMap::new(),
             io_files: BTreeMap::new(),
             io_dirs: BTreeSet::new(),
@@ -57474,7 +57609,7 @@ mandatory = true
             io_stream_positions: BTreeMap::new(),
             io_writer_charsets: BTreeMap::new(),
             io_writer_sinks: BTreeMap::new(),
-            io_file_bytes: BTreeMap::new(),
+            io_file_bytes: Default::default(),
             io_paths: BTreeMap::new(),
             io_files: BTreeMap::new(),
             io_dirs: BTreeSet::new(),
@@ -57801,7 +57936,7 @@ mandatory = true
             io_stream_positions: BTreeMap::new(),
             io_writer_charsets: BTreeMap::new(),
             io_writer_sinks: BTreeMap::new(),
-            io_file_bytes: BTreeMap::new(),
+            io_file_bytes: Default::default(),
             io_paths: BTreeMap::new(),
             io_files: BTreeMap::new(),
             io_dirs: BTreeSet::new(),
@@ -63316,7 +63451,7 @@ mandatory = true
             io_stream_positions: BTreeMap::new(),
             io_writer_charsets: BTreeMap::new(),
             io_writer_sinks: BTreeMap::new(),
-            io_file_bytes: BTreeMap::new(),
+            io_file_bytes: Default::default(),
             io_paths: BTreeMap::new(),
             io_files: BTreeMap::new(),
             io_dirs: BTreeSet::new(),
@@ -63393,7 +63528,7 @@ mandatory = true
             io_stream_positions: BTreeMap::new(),
             io_writer_charsets: BTreeMap::new(),
             io_writer_sinks: BTreeMap::new(),
-            io_file_bytes: BTreeMap::new(),
+            io_file_bytes: Default::default(),
             io_paths: BTreeMap::new(),
             io_files: BTreeMap::new(),
             io_dirs: BTreeSet::new(),
@@ -63712,7 +63847,7 @@ mandatory = true
             io_stream_positions: BTreeMap::new(),
             io_writer_charsets: BTreeMap::new(),
             io_writer_sinks: BTreeMap::new(),
-            io_file_bytes: BTreeMap::new(),
+            io_file_bytes: Default::default(),
             io_paths: BTreeMap::new(),
             io_files: BTreeMap::new(),
             io_dirs: BTreeSet::new(),

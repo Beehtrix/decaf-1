@@ -1979,6 +1979,10 @@ impl<H: Host> Host for GameHookHost<'_, H> {
         self.inner.sandbox_paths()
     }
 
+    fn resource_stream_peek(&self, marker: &str) -> Option<(u64, &[u8])> {
+        self.inner.resource_stream_peek(marker)
+    }
+
     fn resource_stream_text(&mut self, marker: &str) -> Option<String> {
         self.inner.resource_stream_text(marker)
     }
@@ -2578,7 +2582,7 @@ impl NativeJar {
                 io_writer_sinks: BTreeMap::new(),
                 io_paths,
                 io_files,
-                io_file_bytes,
+                io_file_bytes: io_file_bytes.into(),
                 io_dirs,
                 watch: Default::default(),
                 annotations: BTreeMap::new(),

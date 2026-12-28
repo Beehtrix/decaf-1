@@ -301,6 +301,7 @@ impl<H: Host> Runtime<'_, H> {
                 {
                     host.note_deferred_register_escape(handle.key());
                 }
+                charset_coder::forget(self, handle);
                 if let Some(row) = handle.row() {
                     walk.extend(row.values());
                 } else if handle.kind() == HostKind::Callback {
@@ -428,6 +429,7 @@ impl<H: Host> Runtime<'_, H> {
                 }
             }
         }
+        charset_coder::forget_all(self);
         // A truncated walk proves nothing about unvisited objects. Saturate
         // the existing taint state rather than leaving their snapshots exact.
         self.heap_flags |= heap::HEAP_FLAG_UNCERTAIN_COLLECTION;
