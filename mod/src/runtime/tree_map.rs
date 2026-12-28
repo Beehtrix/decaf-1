@@ -36,7 +36,9 @@
 //! (no `null`, walks and `compute*` that meet a change) is in
 //! `tree_map/skip_list.rs`.
 
+mod quiet;
 pub(crate) mod skip_list;
+mod views;
 
 use super::*;
 use object_methods::CollectionKind;
@@ -80,6 +82,12 @@ pub struct RedBlackTree {
     followed_by: HashMap<String, Option<String>>,
     /// The host's generation of the list when its keys were this tree's.
     synced: Option<u64>,
+    /// The list is a skip list.
+    skip: bool,
+    /// Whether comparing only answers, as read for keys of one class.
+    quiet: std::cell::OnceCell<(Option<String>, bool)>,
+    /// How many of `nodes` are in the tree.
+    live: usize,
 }
 
 impl RedBlackTree {
@@ -152,6 +160,7 @@ impl RedBlackTree {
         self.by_key
             .entry(collection_item_marker(&key))
             .or_insert(self.nodes.len());
+        self.live += 1;
         self.nodes.push(Some(Node {
             key,
             made: self.clock,
@@ -351,7 +360,8 @@ impl RedBlackTree {
         }
         self.followed_by.insert(deleted.clone(), next);
         self.unlink(p);
-        if self.nodes.iter().flatten().count() > self.by_key.len() {
+        self.live -= 1;
+        if self.live > self.by_key.len() {
             // Another node holds an equal key.
             let twin = self.nodes.iter().position(|node| {
                 node.as_ref()
@@ -748,6 +758,7 @@ impl<H: Host> Runtime<'_, H> {
         let Some(mut t) = tree.root else {
             return Ok(Ok(None));
         };
+        self.note_skip_order(tree, comparator, key)?;
         if comparator.is_none() && *key == Value::Ref(None) {
             return Err(thrown("java/lang/NullPointerException"));
         }
@@ -790,6 +801,7 @@ impl<H: Host> Runtime<'_, H> {
         key: &Value,
         nearest: Nearest,
     ) -> Result<Option<usize>, NativeError> {
+        self.note_skip_order(tree, comparator, key)?;
         let mut p = tree.root;
         while let Some(at) = p {
             let cmp = self.tree_compare(comparator, key, &tree.node(at).key.clone())?;
@@ -871,6 +883,7 @@ impl<H: Host> Runtime<'_, H> {
         entries: &[Value],
         map: bool,
     ) -> Result<bool, NativeError> {
+        tree.skip = self.is_skip_list(receiver);
         let generation = self.host.collection_generation(marker);
         if generation.is_some() && generation == tree.synced {
             return Ok(false);
@@ -987,10 +1000,17 @@ impl<H: Host> Runtime<'_, H> {
         // comparator may take one key for another.
         let abstract_equals = match self.host_collection_class(map).as_deref() {
             Some("java/util/TreeMap") => true,
+            // These have an `equals` of their own.
+            Some(
+                "java/util/IdentityHashMap"
+                | "java/util/EnumMap"
+                | "java/util/concurrent/ConcurrentHashMap",
+            ) => false,
             Some("java/util/HashMap" | "java/util/LinkedHashMap") => {
-                comparator(self, other).is_some()
+                self.tree_kind(other).is_some()
             }
-            _ => false,
+            // Any other map, `Map.of` and `Hashtable` among them.
+            _ => comparator(self, other).is_some(),
         };
         if !concurrent && !abstract_equals {
             return Ok(None);
@@ -999,6 +1019,9 @@ impl<H: Host> Runtime<'_, H> {
             return Ok(Some(true));
         }
         let ours = comparator(self, map);
+        let marks =
+            |this: &Self| [map, other].map(|side| this.host.collection_generation(marker_of(side)));
+        let before = marks(self);
         let equal = if !concurrent {
             self.collection_elements(map)?.len() == self.collection_elements(other)?.len()
                 && self.map_holds(other, map, true)?
@@ -1007,6 +1030,11 @@ impl<H: Host> Runtime<'_, H> {
         } else {
             self.map_holds(map, other, false)? && self.map_holds(other, map, false)?
         };
+        if equal && marks(self) != before {
+            // `equals` wrote to one of them while it was walked, which may
+            // have added what tells them apart.
+            self.host.unknown_operand_call(&map_equals())?;
+        }
         Ok(Some(equal))
     }
 
@@ -1030,7 +1058,17 @@ impl<H: Host> Runtime<'_, H> {
             let key = std::slice::from_ref(key);
             this.call_virtual(site, "java/util/Map", name, descriptor, map, key)
         };
-        for pair in self.collection_elements(entries_of)?.chunks(2) {
+        let entries = self.collection_elements(entries_of)?;
+        // In which order a jar's `equals` runs shows.
+        if entries.len() > 2
+            && entries
+                .iter()
+                .any(|value| self.equality_of(value) != object_methods::Equality::Platform)
+            && !self.iteration_order_known(entries_of)
+        {
+            self.host.unknown_operand_call(&map_equals())?;
+        }
+        for pair in entries.chunks(2) {
             let [key, value] = pair else { continue };
             let equal =
                 ask(self, "get", "(Ljava/lang/Object;)Ljava/lang/Object;", key).and_then(|found| {
@@ -1105,6 +1143,12 @@ impl<H: Host> Runtime<'_, H> {
             && let Some(equal) = self.sorted_map_equals(receiver, other)?
         {
             return Ok(Some(Value::Int(i32::from(equal))));
+        }
+        if let ("equals", "(Ljava/lang/Object;)Z", [other]) =
+            (r.name.as_str(), r.descriptor.as_str(), args)
+            && let Some(equal) = self.skip_set_equals(r, receiver, other)?
+        {
+            return Ok(Some(equal));
         }
         let Some(kind) = self.tree_kind(receiver) else {
             return Ok(None);
@@ -1220,14 +1264,15 @@ impl<H: Host> Runtime<'_, H> {
                 }
             }
             (true, "getOrDefault", [key, default]) => {
-                // `Map.getOrDefault`: `get`, then `containsKey` for a null.
+                // `Map.getOrDefault`: `get`, then `containsKey` for a null. A skip
+                // list, which holds no null, walks once.
                 let found = self.tree_get(tree, comparator, key)?;
                 let value = found.map_or(Value::Ref(None), |node| {
                     value_of(&values, &tree.node(node).key.clone())
                 });
                 if value != Value::Ref(None) {
                     value
-                } else if self.tree_get(tree, comparator, key)?.is_some() {
+                } else if !kind.concurrent && self.tree_get(tree, comparator, key)?.is_some() {
                     Value::Ref(None)
                 } else {
                     default.clone()
@@ -1248,6 +1293,7 @@ impl<H: Host> Runtime<'_, H> {
                 let stored = found.map_or(Value::Ref(None), |node| {
                     value_of(&values, &tree.node(node).key.clone())
                 });
+                let before = self.host.collection_generation(marker_of(receiver));
                 let equal = match (kind.concurrent, &stored) {
                     (true, _) => found.is_some() && self.java_equals(value, &stored)?,
                     (false, Value::Ref(None)) => {
@@ -1256,6 +1302,10 @@ impl<H: Host> Runtime<'_, H> {
                     }
                     (false, _) => self.java_equals(&stored, value)?,
                 };
+                if equal && self.host.collection_generation(marker_of(receiver)) != before {
+                    // `equals` wrote to the map: this tree is stale.
+                    return self.count_and_taint_collection(r, receiver).map(Some);
+                }
                 let doomed = match (equal, kind.concurrent) {
                     (false, _) => None,
                     (true, true) => found,
@@ -1273,11 +1323,15 @@ impl<H: Host> Runtime<'_, H> {
                 if let Some(node) = found {
                     let stored_key = tree.node(node).key.clone();
                     let stored = value_of(&values, &stored_key);
+                    let before = self.host.collection_generation(marker_of(receiver));
                     replaced = if *old == Value::Ref(None) {
                         stored == Value::Ref(None)
                     } else {
                         self.java_equals(old, &stored)?
                     };
+                    if replaced && self.host.collection_generation(marker_of(receiver)) != before {
+                        return self.count_and_taint_collection(r, receiver).map(Some);
+                    }
                     if replaced {
                         tree.value_stored(node);
                         values.insert(collection_item_marker(&stored_key), new.clone());
@@ -1313,8 +1367,13 @@ impl<H: Host> Runtime<'_, H> {
             }
             (true, "containsValue", [wanted]) => {
                 // `valEquals(value, e.value)` in key order.
+                let before = self.host.collection_generation(marker_of(receiver));
                 let mut found = false;
                 for key in tree.keys() {
+                    // Java walks the live map: past a write, these values are stale.
+                    if self.host.collection_generation(marker_of(receiver)) != before {
+                        break;
+                    }
                     let stored = value_of(&values, &key);
                     let equal = if *wanted == Value::Ref(None) {
                         stored == Value::Ref(None)
@@ -1325,6 +1384,10 @@ impl<H: Host> Runtime<'_, H> {
                         found = true;
                         break;
                     }
+                }
+                // Java also meets what `equals` wrote; these values are those before.
+                if !found && self.host.collection_generation(marker_of(receiver)) != before {
+                    return self.count_and_taint_collection(r, receiver).map(Some);
                 }
                 Value::Int(i32::from(found))
             }
@@ -1484,7 +1547,7 @@ impl<H: Host> Runtime<'_, H> {
                 }
             }
             (false, "equals", [other]) if r.descriptor == "(Ljava/lang/Object;)Z" => {
-                match self.tree_set_equals(r, receiver, kind, tree, comparator, other)? {
+                match self.tree_set_equals(r, receiver, tree, comparator, other)? {
                     Some(answer) => answer,
                     None => return Ok(None),
                 }
@@ -1719,6 +1782,19 @@ fn stored_value(entries: &[Value], key: &Value) -> Value {
         })
         .and_then(|pair| pair.get(1).cloned())
         .unwrap_or(Value::Ref(None))
+}
+
+/// The key a collection is stored under, empty for what is no reference.
+fn marker_of(value: &Value) -> &str {
+    expect_ref(value).map_or("", |marker| marker.as_str())
+}
+
+fn map_equals() -> MethodRef {
+    MethodRef {
+        owner: "java/util/Map".into(),
+        name: "equals".into(),
+        descriptor: "(Ljava/lang/Object;)Z".into(),
+    }
 }
 
 fn concurrent_modification() -> NativeError {
@@ -2167,12 +2243,14 @@ impl<H: Host> Runtime<'_, H> {
         let null_sensitive = kind.concurrent
             && matches!(r.name.as_str(), "containsAll" | "removeAll")
             && others.contains(&Value::Ref(None));
-        if !null_sensitive && !self.tree_bulk_engaged(tree, comparator, &others) {
-            return Ok(None);
-        }
         let size = tree.keys().len();
         let walks_other = r.name == "containsAll"
             || (r.name == "removeAll" && (kind.concurrent || size > others.len()));
+        // An argument that finds by its own order is asked, not scanned.
+        let asked = !walks_other && self.finds_by_order(other);
+        if !null_sensitive && !asked && !self.tree_bulk_engaged(tree, comparator, &others) {
+            return Ok(None);
+        }
         if walks_other && !self.iteration_order_known(other) {
             return self.host.unknown_operand_call(r).map(|_| None);
         }
@@ -2225,7 +2303,6 @@ impl<H: Host> Runtime<'_, H> {
         &mut self,
         r: &MethodRef,
         receiver: &Value,
-        kind: TreeKind,
         tree: &mut RedBlackTree,
         comparator: &Option<Value>,
         other: &Value,
@@ -2239,8 +2316,7 @@ impl<H: Host> Runtime<'_, H> {
             None => return Ok(None),
         }
         let others = self.collection_elements(other)?;
-        let null_sensitive = kind.concurrent && others.contains(&Value::Ref(None));
-        if !null_sensitive && !self.tree_bulk_engaged(tree, comparator, &others) {
+        if !self.tree_bulk_engaged(tree, comparator, &others) {
             return Ok(None);
         }
         if others.len() != tree.keys().len() {
@@ -2252,9 +2328,6 @@ impl<H: Host> Runtime<'_, H> {
             return self.host.unknown_operand_call(r).map(|_| None);
         }
         for element in &others {
-            if kind.concurrent && *element == Value::Ref(None) {
-                return Ok(Some(Value::Int(0)));
-            }
             match self.tree_get(tree, comparator, element) {
                 Ok(Some(_)) => {}
                 Ok(None) => return Ok(Some(Value::Int(0))),

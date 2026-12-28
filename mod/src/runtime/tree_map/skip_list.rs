@@ -404,6 +404,21 @@ impl<H: Host> Runtime<'_, H> {
         }
     }
 
+    /// `a.equals(b)` with the tree lent; `None` when it wrote to the list, whose tree
+    /// here is then stale.
+    fn equals_unwritten(
+        &mut self,
+        call: &SkipCall,
+        tree: &RedBlackTree,
+        a: &Value,
+        b: &Value,
+    ) -> Result<Option<bool>, NativeError> {
+        self.lend_tree(call, tree, a);
+        let before = self.host.collection_generation(call.marker);
+        let equal = self.java_equals(a, b)?;
+        Ok((self.host.collection_generation(call.marker) == before).then_some(equal))
+    }
+
     /// The values of the list as it is now.
     fn skip_values(&mut self, call: &SkipCall) -> Result<Values, NativeError> {
         let entries = self.collection_elements(call.receiver)?;
@@ -487,8 +502,16 @@ impl<H: Host> Runtime<'_, H> {
             if holds(&answer)
                 && let Some(node) = self.skip_find(call, &tree, &current.key)?
             {
-                self.lend_tree(call, &tree, &value);
-                if self.java_equals(&value, &value_of(&values, &tree.node(node).key))? {
+                let Some(equal) = self.equals_unwritten(
+                    call,
+                    &tree,
+                    &value,
+                    &value_of(&values, &tree.node(node).key),
+                )?
+                else {
+                    return Ok(None);
+                };
+                if equal {
                     self.skip_delete(call, &mut tree, node, &mut values);
                     removed = true;
                 }
@@ -526,6 +549,14 @@ impl<H: Host> Runtime<'_, H> {
         function: &Value,
     ) -> Result<Option<Value>, NativeError> {
         let (Some(marker), Some(view)) = (expect_ref(map).cloned(), View::of(kind)) else {
+            return Ok(None);
+        };
+        // `forEach` of an unmodifiable map's view reads the map itself.
+        let map = &match r.name.as_str() {
+            "forEach" => crate::runtime::jar_object::stored_value(&self.behind_unmodifiable(&marker)),
+            _ => map.clone(),
+        };
+        let Some(marker) = expect_ref(map).cloned() else {
             return Ok(None);
         };
         if self.tree_kind(map).is_none_or(|kind| !kind.concurrent) {
@@ -573,24 +604,24 @@ impl<H: Host> Runtime<'_, H> {
     /// What an iterator over `value` walks, when that is a skip list.
     fn skip_source(&self, value: &Value) -> Option<SkipSource> {
         let marker = expect_ref(value)?;
-        let (handed, view) = if let Some(map) = self.host.view_copy_source(marker) {
-            (map, View::of(&self.host.view_copy_kind(marker)?)?)
-        } else if let Some(map) = self.host.set_from_map_source(value) {
-            (expect_ref(&map)?.clone(), View::Keys)
+        let inner = self.behind_unmodifiable(marker);
+        let inner_value = crate::runtime::jar_object::stored_value(&inner);
+        let (handed, view, viewed) = if let Some(map) = self.host.view_copy_source(&inner) {
+            (map, View::of(&self.host.view_copy_kind(&inner)?)?, true)
+        } else if let Some(map) = self.host.set_from_map_source(&inner_value) {
+            (expect_ref(&map)?.clone(), View::Keys, true)
         } else {
-            (marker.clone(), View::Keys)
+            (marker.clone(), View::Keys, false)
         };
-        let list = self
-            .host
-            .unmodifiable_view_source(&handed)
-            .unwrap_or_else(|| handed.clone());
+        let list = self.behind_unmodifiable(&handed);
         let kind = self.tree_kind(&crate::runtime::jar_object::stored_value(&list))?;
         // A map itself has no iterator.
-        (kind.concurrent && kind.map == (handed != *marker)).then_some(SkipSource {
-            list,
-            handed,
-            view,
-        })
+        // Through an unmodifiable view, what is handed out is the view's: no `remove()`.
+        let handed = match inner == *marker {
+            true => handed,
+            false => marker.clone(),
+        };
+        (kind.concurrent && kind.map == viewed).then_some(SkipSource { list, handed, view })
     }
 
     /// `iterator()` over a skip list or a view of one. `Ok(None)`: not one.
@@ -621,10 +652,13 @@ impl<H: Host> Runtime<'_, H> {
             return Ok(None);
         }
         let iterator = self.host.invoke_instance(r, receiver, args)?;
-        if source.list != source.handed
+        // Each iterator makes its own entries, and an unmodifiable view's copy may be
+        // older than the list.
+        let wrapped = expect_ref(receiver)
+            .is_some_and(|marker| self.host.unmodifiable_view_source(marker).is_some());
+        if (source.list != source.handed || wrapped || source.view == View::Entries)
             && let Some(marker) = crate::runtime::host_iterator::marker(&iterator).cloned()
         {
-            // An unmodifiable view's copy may be older than the list.
             let values = tree_values(&entries, map);
             let all = self.skip_elements(&source.handed, source.view, &cursor.keys, &values);
             self.host.set_host_iterator_rest(&marker, 0, all);
@@ -960,8 +994,11 @@ impl<H: Host> Runtime<'_, H> {
                     continue;
                 };
                 let stored = tree.node(node).key.clone();
-                self.lend_tree(call, &tree, &old);
-                if self.java_equals(&old, &value_of(&values, &stored))? {
+                let now = value_of(&values, &stored);
+                let Some(equal) = self.equals_unwritten(call, &tree, &old, &now)? else {
+                    return Ok(None);
+                };
+                if equal {
                     self.skip_delete(call, &mut tree, node, &mut values);
                     self.host.store_red_black_tree(call.marker, tree);
                     return Ok(Some(NULL));

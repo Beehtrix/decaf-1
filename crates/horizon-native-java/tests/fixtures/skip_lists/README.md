@@ -10,6 +10,9 @@ them. Every row of `java25.txt` is what JDK 25 prints; `counted.txt` lists the r
   class).
 - `Equality`: `equals` between maps with the same, different and no comparators, with the order of
   the values' own `equals` calls.
+- `Others`: `equals` of the sets and views, `values()` and `entrySet()` lookups, unmodifiable
+  views, sorted arguments of `retainAll`, comparators that write and ones that only answer, and
+  `equals` that writes.
 - `Walks`: `run(kind, seed)`: 19 walks (`forEach`, `replaceAll`, `compute`, `merge`, `removeIf`,
   iterators...) whose callback puts and removes keys at random. Rows are `Walks.kind.seed`.
 

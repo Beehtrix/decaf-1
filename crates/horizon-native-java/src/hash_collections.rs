@@ -775,24 +775,6 @@ impl<H: Host> Runtime<'_, H> {
         }
     }
 
-    /// The sorted map whose `keySet()` `marker` is, itself or behind
-    /// unmodifiable views of the set or of the map.
-    fn sorted_key_set_map(&self, marker: &str) -> Option<Value> {
-        let unwrapped = |marker: &str| {
-            let mut marker = marker.to_owned();
-            while let Some(source) = self.host.unmodifiable_view_source(&marker) {
-                marker = source;
-            }
-            marker
-        };
-        let set = unwrapped(marker);
-        if self.host.view_copy_kind(&set).as_deref() != Some("keySet") {
-            return None;
-        }
-        let map = crate::jar_object::stored_value(&unwrapped(&self.host.view_copy_source(&set)?));
-        self.is_sorted_collection(&map).then_some(map)
-    }
-
     /// A map's `keySet()`/`values()`/`entrySet()`, which the host answers
     /// with a copy rather than a view: the copy is remembered, and a mutator
     /// called on it (which on a JVM writes through to the map) is counted.
@@ -829,42 +811,12 @@ impl<H: Host> Runtime<'_, H> {
                 None => Ok(None),
             };
         }
-        // A sorted map's `keySet()` asks the map (`containsKey`), which may
-        // throw: a `null`, a key of another class.
-        if let ("contains", "(Ljava/lang/Object;)Z", [key])
-        | ("containsAll", "(Ljava/util/Collection;)Z", [key]) =
+        if let ("contains", "(Ljava/lang/Object;)Z", [argument])
+        | ("containsAll", "(Ljava/util/Collection;)Z", [argument]) =
             (r.name.as_str(), r.descriptor.as_str(), args)
-            && let Some(map) = self.sorted_key_set_map(&marker)
+            && let Some(found) = self.sorted_view_contains(r, &marker, argument)?
         {
-            let keys = match r.name.as_str() {
-                "contains" => vec![key.clone()],
-                _ if *key == Value::Ref(None) => {
-                    return Err(NativeError::UncaughtException {
-                        class: "java/lang/NullPointerException".into(),
-                        message: Some(
-                            r#"Cannot invoke "java.util.Collection.iterator()" because "c" is null"#
-                                .into(),
-                        ),
-                        frame: None,
-                    });
-                }
-                _ if self.host_collection_kind(key).is_none() => return Ok(None),
-                _ => self.collection_elements(key)?,
-            };
-            for key in keys {
-                let found = self.call_virtual(
-                    jdk_call::Site::Interface,
-                    "java/util/Map",
-                    "containsKey",
-                    "(Ljava/lang/Object;)Z",
-                    &map,
-                    &[key],
-                )?;
-                if found == Value::Int(0) {
-                    return Ok(Some(Some(found)));
-                }
-            }
-            return Ok(Some(Some(Value::Int(1))));
+            return Ok(Some(Some(found)));
         }
         if self.host.is_view_copy(&marker)
             && r.name == "removeIf"
@@ -876,6 +828,12 @@ impl<H: Host> Runtime<'_, H> {
         }
         if self.host.is_view_copy(&marker) && java_immutable::is_mutator(&r.name) {
             return self.count_and_continue(r).map(Some);
+        }
+        if let ("equals", "(Ljava/lang/Object;)Z", [other]) =
+            (r.name.as_str(), r.descriptor.as_str(), args)
+            && let Some(equal) = self.skip_set_equals(r, receiver, other)?
+        {
+            return Ok(Some(Some(equal)));
         }
         // `equals` of a copy holding jar keys: the host compares markers.
         if self.host.is_view_copy(&marker)

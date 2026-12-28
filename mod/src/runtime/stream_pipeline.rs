@@ -942,10 +942,11 @@ impl<H: crate::runtime::Host> crate::runtime::Runtime<'_, H> {
         // map, which the copy cannot; a write to the map before the
         // traversal ends is counted.
         if let Some(map) = self.host.view_copy_source(source) {
+            let sorted = crate::runtime::jar_object::stored_value(&self.behind_unmodifiable(&map));
             let map = crate::runtime::jar_object::stored_value(&map);
             let origin = ViewOrigin {
                 sorted_keys: self.host.view_copy_kind(source).as_deref() == Some("keySet")
-                    && self.is_sorted_collection(&map),
+                    && self.is_sorted_collection(&sorted),
                 stamp: self.capture_mod_count(&map),
                 entries: crate::runtime::runtime_collection_values(self.host, &map).unwrap_or_default(),
                 map,

@@ -5,8 +5,9 @@
 //! `getKey`, `getValue`; `TreeMap`'s: `getValue`, `getKey`; `remove`:
 //! `getKey`, `getValue`). The host knows neither the map kind nor how to run
 //! the jar entry, and used to answer `false` silently. The call is now
-//! counted (`jar_operands.rs`): these tests pin that honesty contract, which
-//! is **not JVM behaviour**; JDK 25's answers are quoted on each.
+//! counted (`jar_operands.rs`), except on a `TreeMap`: these tests pin that
+//! honesty contract, which is **not JVM behaviour**; JDK 25's answers are
+//! quoted on each.
 
 #[path = "support/javac_fixture.rs"]
 mod javac_fixture;
@@ -122,11 +123,11 @@ fn a_hash_map_entry_set_contains_a_jar_entry_is_counted() {
     );
 }
 
-/// JDK 25: `gv gk => true`.
+/// A `TreeMap`'s is answered: JDK 25 prints `gv gk => true`.
 #[test]
-fn a_tree_map_entry_set_contains_a_jar_entry_is_counted() {
-    let (_, unknown) = run_text("treeMapEntrySetContainsJarEntry");
-    assert_eq!(unknown, counted("contains", 1));
+fn a_tree_map_entry_set_contains_a_jar_entry_reads_as_jdk_25() {
+    let (text, unknown) = run_text("treeMapEntrySetContainsJarEntry");
+    assert_eq!((text.as_str(), unknown), ("gv gk => true", Vec::new()));
 }
 
 /// JDK 25: `gk gv => true:0`. The counted removal can change the backing

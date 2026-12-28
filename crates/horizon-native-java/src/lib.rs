@@ -20577,6 +20577,7 @@ fn is_map_owner(owner: &str) -> bool {
                 | "java/util/AbstractMap"
                 | "java/util/SortedMap"
                 | "java/util/NavigableMap"
+                | "java/util/concurrent/ConcurrentNavigableMap"
                 | "java/util/HashMap"
                 | "java/util/LinkedHashMap"
                 | "java/util/TreeMap"
@@ -40647,6 +40648,9 @@ impl<H: Host> Runtime<'_, H> {
         method: &str,
     ) -> Result<Option<Value>, NativeError> {
         if let Some(value) = self.invoke_collection_text(r, receiver, class, method)? {
+            return Ok(Some(value));
+        }
+        if let Some(value) = self.invoke_sorted_wrapper(r, op, receiver, args)? {
             return Ok(Some(value));
         }
         if let Some(value) = self.invoke_host_object_method(r, op, receiver, args, class, method)? {

@@ -1075,3 +1075,121 @@ Walks.18.36=1,2,|null|{1=v1, 2=v2}[0, 1, 2]
 Walks.18.37=0,1,3,5,10,13,|null|{0=v0, 1=v0, 5=v7, 10=v5, 13=v4}[3, 5, 8, 10, 11, 13]
 Walks.18.38=9,10,|null|{9=v6, 10=v2}[9, 10]
 Walks.18.39=2,4,6,9,|null|{2=v5, 4=v2, 5=v7, 6=v7, 9=v0}[2, 4, 6, 9]
+Others.setLenDiff=false
+Others.setLenBigger=true
+Others.setLenHash=false
+Others.setClsLen=true
+Others.setNatSame=truefalsefalse
+Others.setNatWrong=falsefalsefalsefalse
+Others.setTreeArg=truetruefalse
+Others.keysLenDiff=false
+Others.keysLenBigger=true
+Others.keysNat=truefalsefalse
+Others.entriesNat=truefalsefalse
+Others.unSetEq=true
+Others.unKeysEq=false
+Others.unNatEq=truetruetruefalse
+Others.unTreeEq=truetruetruetruetruetrue
+Others.unSkipSelf=truetruetrue
+Others.retWrong=ClassCastException[1]
+Others.retWrongTree=ClassCastException[1]
+Others.retCi=true[a]
+Others.retCiTree=true[a]
+Others.retLen=true[aa]
+Others.retList=true[a]
+Others.remList=true[b]
+Others.retListSkip=ClassCastException[1]
+Others.retUnmod=true[a]
+Others.retHashSet=true[a]
+Others.remSmall=true[]
+Others.remSmallSkip=false[a]
+Others.retNat=true[b]false[b]
+Others.mapOfCmp=truetrue
+Others.singletonCmp=truetrue
+Others.tableCmp=truetrue
+Others.otherCmp=truetruetruefalse
+Others.caOrdered=falseClassCastExceptiontruetrue
+Others.valNull=NullPointerExceptiontruefalseNullPointerExceptionfalse
+Others.valNullEmpty=NullPointerExceptionNullPointerException
+Others.valNullTree=falsetrue
+Others.entKey=truefalsetruefalse
+Others.entNull=NullPointerExceptionClassCastExceptionfalsefalsefalsetrue
+Others.entAll=truefalse
+Others.entEmpty=NullPointerException
+Others.entTree=truefalsefalse
+Others.entTreeNat=NullPointerExceptionClassCastExceptiontrue
+Others.entHash=falsetruefalse
+Others.entWalked=truetruetrue
+Others.orDef=511253
+Others.orDefTree=521355
+Others.orDefPure=51NullPointerException
+Others.countTwo=2
+Others.countTree=14
+Others.countSame=[0, 1, 2, 3, 4, 5]06
+Others.quietPure={a=1, cc=3, bbb=2}3bbba
+Others.quietThen=[b, a, cc, bbb]truecc
+Others.quietKey=[R[a=1, b=a], R[a=1, b=y], R[a=2, b=x]]
+Others.quietComparable=[R[a=1], R[a=2], R[a=3], R[a=4], R[a=5]]true
+Others.quietThrow=[1, 2, 3]true
+Others.entIdent=falsetrue
+Others.entIdentInline=false
+Others.entIdentUnmod=false
+Others.entWalk=a=1c=2a=5{b=9, c=7}
+Others.unKeys=acUnsupportedOperationException
+Others.unKeys2=acde
+Others.unSet2=aceUnsupportedOperationException
+Others.unDouble=acabcd
+Others.unMapKeys2=ace
+Others.unValues2=129
+Others.unEntries2=a=1c=2e=9
+Others.unEach=ac
+Others.unEachMap=a1b9c2
+Others.unEachKeys2=ac1924
+Others.unEachDeep=a
+Others.unEachEntries=a=1
+Others.unEachStale=ab[a, b]2true
+Others.unEachNull=NullPointerExceptionNullPointerException
+Others.unContainsCmp=truetruetrue
+Others.unGet=NullPointerExceptionClassCastException1nullNullPointerExceptionClassCastExceptiontrueNullPointerExceptiontrueNullPointerException3
+Others.unGetCmp=1true1
+Others.unGetStale=2truetrue2{a=1, b=2}
+Others.unGetTree=NullPointerExceptionClassCastExceptionnulltruetruenullNullPointerException
+Others.unViewContains=NullPointerExceptionNullPointerExceptionNullPointerExceptiontrue
+Others.unWrite=UnsupportedOperationExceptionUnsupportedOperationExceptionUnsupportedOperationException{a=1}
+Others.unHash=abnulltrue
+Others.unEq=truetruetrue1[a]truetrue
+Others.ifaceMap=2false[a, b][2, 1][a=2, b=1]{a=2, b=1}a2true
+Others.ifacePut=aa96true
+Others.ifaceHeads={q=1}1
+Others.rmIfValues=[]
+Others.rmIfValuesKeep=[z]
+Others.computeNull=[b]
+Others.computePresentNull=[b]
+Others.mergeNull=[b]
+Others.removeKV=true[c]
+Others.removeKVTree=true[b]
+Others.replaceKVV=true[a, c]new
+Others.replaceKVVTree=true[a, c]new
+Others.contValArg=true[a, b]
+Others.contValLive=true[a, b]
+Others.valContains=true[a, b]
+Others.mapEquals=false[a, b]
+Others.mapEqualsTree=false[a, b]
+Others.quietEq=truetruetrue{b=R[a=3]}null{}
+Others.readingEq=true[b]
+Others.nanOnly=1 1
+Others.nanPresent=1
+Others.quietIface=true3
+Others.quietArray=true3
+Others.quietConcat=true3
+Others.quietCaseInsensitive=true3
+Others.quietNatural=true3
+Others.countNatural=true
+Others.countReverse=true
+Others.countCast=true
+Others.countSelf=true
+Others.countOverride=true
+Others.retDeque=true[X]
+Others.remDeque=true[y]
+Others.contValLater=false
+Others.entOrder=truekv;falsek;truevk;falsevk;

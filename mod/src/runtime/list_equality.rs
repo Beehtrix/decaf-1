@@ -798,6 +798,18 @@ impl<H: Host> Runtime<'_, H> {
         collection: &Value,
         element: &Value,
     ) -> Result<Option<bool>, NativeError> {
+        // A sorted set finds by its own order, and may throw.
+        if self.finds_by_order(collection) {
+            let found = self.call_virtual(
+                crate::runtime::jdk_call::Site::Interface,
+                "java/util/Set",
+                "contains",
+                "(Ljava/lang/Object;)Z",
+                collection,
+                std::slice::from_ref(element),
+            )?;
+            return Ok(Some(found != Value::Int(0)));
+        }
         if self.hash_table_kind(collection).is_some() {
             return self.hash_aware_contains(collection, element);
         }
@@ -835,7 +847,10 @@ impl<H: Host> Runtime<'_, H> {
         collection: &Value,
         elements: &[Value],
     ) -> Result<bool, NativeError> {
-        if self.host_list(collection).is_some() || self.hash_table_kind(collection).is_some() {
+        if self.host_list(collection).is_some()
+            || self.hash_table_kind(collection).is_some()
+            || self.finds_by_order(collection)
+        {
             return Ok(true);
         }
         if self.host_collection_kind(collection) != Some(CollectionKind::Set) {
@@ -960,10 +975,11 @@ impl<H: Host> Runtime<'_, H> {
                 }
                 let elements = self.collection_elements(receiver)?;
                 let wanted = self.collection_elements(collection).unwrap_or_default();
-                if !elements
-                    .iter()
-                    .chain(&wanted)
-                    .any(|value| self.jar_equals(value))
+                if !self.finds_by_order(collection)
+                    && !elements
+                        .iter()
+                        .chain(&wanted)
+                        .any(|value| self.jar_equals(value))
                 {
                     return Ok(None);
                 }
@@ -1076,10 +1092,13 @@ impl<H: Host> Runtime<'_, H> {
         }
         let elements = self.collection_elements(receiver)?;
         let others = self.collection_elements(other)?;
-        if !elements
-            .iter()
-            .chain(&others)
-            .any(|value| self.jar_equals(value))
+        // A sorted set finds by its own order, whatever `equals` says.
+        let asked = r.name != "containsAll" && self.finds_by_order(other);
+        if !asked
+            && !elements
+                .iter()
+                .chain(&others)
+                .any(|value| self.jar_equals(value))
         {
             return Ok(None);
         }
