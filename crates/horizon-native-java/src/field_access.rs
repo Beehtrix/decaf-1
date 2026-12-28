@@ -270,7 +270,7 @@ impl<H: Host> Runtime<'_, H> {
     /// `Reflection.isSubclassOf`: the superclass chain only, not interfaces.
     /// Leaving the classes the runtime holds ends the walk: a game or JDK
     /// class never extends a jar class.
-    fn is_subclass_of(&self, class: &str, of: &str) -> bool {
+    pub(super) fn is_subclass_of(&self, class: &str, of: &str) -> bool {
         let mut current = class.to_owned();
         for _ in 0..MAX_SUPERCLASS_WALK {
             if current == of {

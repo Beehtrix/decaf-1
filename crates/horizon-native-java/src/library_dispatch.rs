@@ -154,7 +154,7 @@ impl<H: Host> Runtime<'_, H> {
         if let Some(value) = self.invoke_method_handle_model(r, receiver, args)? {
             return Ok(Some(value));
         }
-        if let Some(value) = self.invoke_reflect_proxy(r, receiver, args)? {
+        if let Some(value) = self.invoke_reflect_proxy(r, receiver, args, class)? {
             return Ok(Some(value));
         }
         if let Some(value) = self.invoke_array_class(r, receiver)? {

@@ -103,6 +103,31 @@ public class Probe {
         }
     }
 
+    private static Object hiddenOwn() {
+        return null;
+    }
+
+    public static String ordinaryLookupOwnClass() throws Throwable {
+        try {
+            MethodHandles.lookup()
+                .findStatic(Probe.class, "hiddenOwn", MethodType.methodType(Object.class));
+            return "ok";
+        } catch (Throwable thrown) {
+            return "threw:" + thrown.getClass().getSimpleName() + ":" + thrown.getMessage();
+        }
+    }
+
+    public static String protectedStaticSubclassLookup() throws Throwable {
+        try {
+            MethodHandles.Lookup lookup =
+                MethodHandles.privateLookupIn(other.Child.class, MethodHandles.lookup());
+            lookup.findStatic(other.Base.class, "hidden", MethodType.methodType(Object.class));
+            return "ok";
+        } catch (Throwable thrown) {
+            return "threw:" + thrown.getClass().getSimpleName() + ":" + thrown.getMessage();
+        }
+    }
+
     public static void statMethod() {}
 
     public void virtMethod() {}
@@ -971,6 +996,22 @@ class PeerTarget2 {
 }
 "##;
 
+/// Two public held classes in another package: `Child extends Base`, with a
+/// protected static member on `Base` that only a subclass lookup may find.
+const OTHER_BASE: &str = r##"package other;
+
+public class Base {
+    protected static Object hidden() {
+        return null;
+    }
+}
+"##;
+
+const OTHER_CHILD: &str = r##"package other;
+
+public class Child extends Base {}
+"##;
+
 fn javac() -> PathBuf {
     std::env::var_os("JAVA_HOME")
         .map(|home| PathBuf::from(home).join("bin/javac"))
@@ -1021,10 +1062,17 @@ impl Fixture {
         let file = fixture.root.join("src/demo/Probe.java");
         fs::create_dir_all(file.parent().unwrap()).unwrap();
         fs::write(&file, PROBE).unwrap();
+        let base = fixture.root.join("src/other/Base.java");
+        let child = fixture.root.join("src/other/Child.java");
+        fs::create_dir_all(base.parent().unwrap()).unwrap();
+        fs::write(&base, OTHER_BASE).unwrap();
+        fs::write(&child, OTHER_CHILD).unwrap();
         let status = Command::new(javac())
             .args(["--release", "21", "-d"])
             .arg(&classes)
             .arg(&file)
+            .arg(&base)
+            .arg(&child)
             .status()
             .unwrap();
         assert!(
@@ -1040,7 +1088,9 @@ impl Fixture {
             br#"{"id":"library-lookup-fixture","version":"1.0","entrypoints":{"main":"demo.Probe"}}"#,
         )
         .unwrap();
-        for class in files_under(&classes.join("demo")) {
+        let mut jar_classes = files_under(&classes.join("demo"));
+        jar_classes.extend(files_under(&classes.join("other")));
+        for class in jar_classes {
             // Only Probe.class and the nested Child interface go into the jar:
             // the Library and LibraryClass class files stay out, so the runtime
             // holds no method table for them.
@@ -1439,4 +1489,20 @@ fn unheld_and_held_supertype_misses_are_counted() {
         "toString-counted|finalize-counted|run-counted|current-counted|virt-counted|stat-counted"
     );
     assert_eq!(counted, 6);
+}
+
+#[test]
+fn ordinary_lookup_records_its_own_class_for_non_public_members() {
+    let fixture = Fixture::build("ordinary-own");
+    let (text, counted) = fixture.text_and_count("ordinaryLookupOwnClass");
+    assert_eq!(text, "ok");
+    assert_eq!(counted, 0);
+}
+
+#[test]
+fn recorded_subclass_lookup_allows_protected_static_access() {
+    let fixture = Fixture::build("protected-static");
+    let (text, counted) = fixture.text_and_count("protectedStaticSubclassLookup");
+    assert_eq!(text, "ok");
+    assert_eq!(counted, 0);
 }

@@ -298,10 +298,12 @@ impl<H: Host> Runtime<'_, H> {
 
     /// Whether a held member with class-file `access` flags can be looked up
     /// through `receiver`: public members pass; a full-privilege lookup on the
-    /// exact `privateLookupIn` target passes for any visibility; a full-privilege
+    /// exact `privateLookupIn` target (or on the caller of
+    /// `MethodHandles.lookup()`) passes for any visibility; a full-privilege
     /// lookup on a verified nestmate of the member's class passes for any
-    /// visibility (including private members); a same-package peer passes unless
-    /// the member is private; anything else is counted.
+    /// visibility (including private members); a protected member passes for
+    /// a recorded lookup class that extends the member's class; a same-package
+    /// peer passes unless the member is private; anything else is counted.
     fn lookup_member_is_accessible(
         &self,
         receiver: Option<&Value>,
@@ -325,6 +327,12 @@ impl<H: Host> Runtime<'_, H> {
         {
             return Ok(true);
         }
+        if access & 0x0004 != 0
+            && let Some(target) = host_invoke::lookup_class(value)
+            && self.is_subclass_of(&target, class)
+        {
+            return Ok(true);
+        }
         Ok(self.lookup_package_target_is_accessible(value, class) && access & 0x0002 == 0)
     }
 
@@ -334,6 +342,7 @@ impl<H: Host> Runtime<'_, H> {
         r: &MethodRef,
         receiver: Option<&Value>,
         args: &[Value],
+        frame_class: &str,
     ) -> Result<Option<Value>, NativeError> {
         if let Some(marker) = receiver.and_then(expect_ref)
             && is_proxy(marker)
@@ -375,7 +384,7 @@ impl<H: Host> Runtime<'_, H> {
                         .is_some_and(|class| class == PROXY_CLASS),
                 ))))
             }
-            _ => self.invoke_method_handles(r, receiver, args),
+            _ => self.invoke_method_handles(r, receiver, args, frame_class),
         }
     }
 
@@ -659,11 +668,15 @@ impl<H: Host> Runtime<'_, H> {
         r: &MethodRef,
         receiver: Option<&Value>,
         args: &[Value],
+        frame_class: &str,
     ) -> Result<Option<Value>, NativeError> {
         match (r.owner.as_str(), r.name.as_str(), r.descriptor.as_str()) {
-            // `Lookup` handles (`host_invoke.rs`): the caller of `lookup()` is
-            // not recorded, nor the modes `in` keeps.
-            ("java/lang/invoke/MethodHandles", "lookup", _) => Ok(Some(host_invoke::lookup(None))),
+            // `Lookup` handles (`host_invoke.rs`): `lookup()` records the held
+            // class that called it; `in` keeps no access modes.
+            ("java/lang/invoke/MethodHandles", "lookup", _) => {
+                let caller = self.class(frame_class).map(|_| frame_class);
+                Ok(Some(host_invoke::lookup(caller)))
+            }
             ("java/lang/invoke/MethodHandles$Lookup", "in", _) => {
                 Ok(Some(host_invoke::narrowed_lookup()))
             }
