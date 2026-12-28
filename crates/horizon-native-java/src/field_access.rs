@@ -291,7 +291,7 @@ impl<H: Host> Runtime<'_, H> {
     /// whose `NestHost` names a class that does not list it back (or sits in
     /// another package) is its own host, as the JVM's validation decides.
     /// `None` when a named host is not a class the runtime holds.
-    fn nestmates(&self, left: &str, right: &str) -> Result<Option<bool>, NativeError> {
+    pub(super) fn nestmates(&self, left: &str, right: &str) -> Result<Option<bool>, NativeError> {
         let (Some(left), Some(right)) = (self.nest_host(left)?, self.nest_host(right)?) else {
             return Ok(None);
         };

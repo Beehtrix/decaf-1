@@ -298,27 +298,34 @@ impl<H: Host> Runtime<'_, H> {
 
     /// Whether a held member with class-file `access` flags can be looked up
     /// through `receiver`: public members pass; a full-privilege lookup on the
-    /// exact `privateLookupIn` target passes for any visibility; a same-package
-    /// peer passes unless the member is private; anything else is counted.
+    /// exact `privateLookupIn` target passes for any visibility; a full-privilege
+    /// lookup on a verified nestmate of the member's class passes for any
+    /// visibility (including private members); a same-package peer passes unless
+    /// the member is private; anything else is counted.
     fn lookup_member_is_accessible(
         &self,
         receiver: Option<&Value>,
         class: &str,
         access: u16,
-    ) -> bool {
+    ) -> Result<bool, NativeError> {
         if access & 0x0001 != 0 {
-            return true;
+            return Ok(true);
         }
         let Some(value) = receiver else {
-            return false;
+            return Ok(false);
         };
         if host_invoke::lookup_mode(value) != Some("full") {
-            return false;
+            return Ok(false);
         }
         if host_invoke::lookup_has_target(value, class) {
-            return true;
+            return Ok(true);
         }
-        self.lookup_package_target_is_accessible(value, class) && access & 0x0002 == 0
+        if let Some(target) = host_invoke::lookup_class(value)
+            && self.nestmates(&target, class)? == Some(true)
+        {
+            return Ok(true);
+        }
+        Ok(self.lookup_package_target_is_accessible(value, class) && access & 0x0002 == 0)
     }
 
     /// The proxy and method-handle calls this module answers, or `None`.
@@ -868,7 +875,7 @@ impl<H: Host> Runtime<'_, H> {
                     }
                 }
                 if let Some(access) = matching {
-                    if !self.lookup_member_is_accessible(receiver, &class, access) {
+                    if !self.lookup_member_is_accessible(receiver, &class, access)? {
                         return self.host.unknown_operand_call(r).map(Some);
                     }
                     return Ok(method_handles::direct_handle(
@@ -987,7 +994,7 @@ impl<H: Host> Runtime<'_, H> {
                         .unwrap_or_else(|| self.host.unknown_operand_call(r).map(Some));
                 };
                 if let Some(constructor) = file.method("<init>", &descriptor) {
-                    if !self.lookup_member_is_accessible(receiver, &class, constructor.access) {
+                    if !self.lookup_member_is_accessible(receiver, &class, constructor.access)? {
                         return self.host.unknown_operand_call(r).map(Some);
                     }
                     return Ok(method_handles::direct_handle(

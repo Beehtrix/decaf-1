@@ -844,6 +844,23 @@ public class Probe {
         return out;
     }
 
+    public static String privateLookupNestmateLookups() throws Throwable {
+        String out = "";
+        try {
+            MethodHandles.Lookup lookup =
+                MethodHandles.privateLookupIn(Probe.class, MethodHandles.lookup());
+            lookup.findStatic(PrivateTarget.class, "hidden", MethodType.methodType(Object.class));
+            out += "static-ok";
+            lookup.findVirtual(PrivateTarget.class, "hiddenVirt", MethodType.methodType(Object.class));
+            out += "|virtual-ok";
+            lookup.findConstructor(PrivateTarget.class, MethodType.methodType(void.class));
+            out += "|ctor-ok";
+        } catch (Throwable thrown) {
+            out += "|error:" + thrown;
+        }
+        return out;
+    }
+
     public static String privateTargetPrivateMembers() throws Throwable {
         MethodHandles.Lookup lookup =
             MethodHandles.privateLookupIn(PrivateTarget.class, MethodHandles.lookup());
@@ -1360,6 +1377,14 @@ fn same_package_peer_private_members_are_counted() {
     let (text, counted) = fixture.text_and_count("peerPrivateLookups");
     assert_eq!(text, "stat-done|virt-done|ctor-done|pkg-done");
     assert_eq!(counted, 3);
+}
+
+#[test]
+fn private_lookup_on_nestmate_allows_private_members() {
+    let fixture = Fixture::build("private-target-nestmate");
+    let (text, counted) = fixture.text_and_count("privateLookupNestmateLookups");
+    assert_eq!(text, "static-ok|virtual-ok|ctor-ok");
+    assert_eq!(counted, 0);
 }
 
 #[test]
