@@ -276,11 +276,9 @@ impl<H: Host> Runtime<'_, H> {
     ) -> bool {
         // A member of the shared pure-JDK allow-list (`pure_jdk.rs`) touches
         // no identity collection: `Thread.setUncaughtExceptionHandler` only
-        // stores its handler in the thread.
-        if matches!(
-            self.pure_jdk_call(r, receiver, args),
-            Some(crate::runtime::pure_jdk::PureJdkCall::StoresField { .. })
-        ) {
+        // stores its handler in the thread, and a JDK constructor over inert
+        // operands only fills the new object.
+        if self.pure_jdk_call(r, receiver, args).is_some() {
             return true;
         }
         let is_inert_operand = |value: &Value| self.pure_jdk_operand(value);

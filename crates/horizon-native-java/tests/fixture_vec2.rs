@@ -19,5 +19,9 @@ fn vec2_rows_match_java25() {
     let mut host = fixture.jar.seed_host(StdHost::new());
     let text = fixture.text_on(&mut host, "rows");
     assert_eq!(text, ORACLE);
-    assert_eq!(host.unknown_host_calls(), Vec::<(String, usize)>::new());
+    // The probe's one `new Vec2`: the object keeps no value here, so it is counted (#720).
+    assert_eq!(
+        host.unknown_host_calls(),
+        [("net/minecraft/world/phys/Vec2#<init>(FF)V".to_owned(), 1)]
+    );
 }

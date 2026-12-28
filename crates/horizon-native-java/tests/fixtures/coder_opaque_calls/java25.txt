@@ -1,0 +1,31 @@
+position=1
+remaining=2
+hasRemaining=false
+limit=2
+text=java.nio.HeapByteBuffer[pos=1 lim=3 cap=3]
+decoded=bc
+copied=98,99
+chars=bc
+charsLength=1
+charsEncoded=2
+charsEncodable=true
+inArray=1
+inWideArray=1
+inField=1
+inStatic=1
+inStaticAgain=1
+kept=1
+flipped=0
+put=1
+encoderAction=REPLACE
+encoderReplacement=33
+encoderEncodes=1
+encoderState=Current state = CODING_END, new state = CODING
+decoderReplacement=!
+decoderDecodes=!
+fixedOfBuffer=3,false,true,false,0,3
+fixedOfChars=3,false,true
+fixedOfEncoder=US-ASCII,1.0,1.0,false,true,true
+fixedOfDecoder=UTF-8,1.0,1.0
+unreached=0,abc,3,true,REPORT
+madeAfter=0,abc,0
