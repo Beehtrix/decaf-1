@@ -671,11 +671,12 @@ impl<H: Host> Runtime<'_, H> {
         frame_class: &str,
     ) -> Result<Option<Value>, NativeError> {
         match (r.owner.as_str(), r.name.as_str(), r.descriptor.as_str()) {
-            // `Lookup` handles (`host_invoke.rs`): `lookup()` records the held
-            // class that called it; `in` keeps no access modes.
+            // `Lookup` handles (`host_invoke.rs`): `lookup()` records the class
+            // the calling frame runs as (a mixin frame runs as its target); `in`
+            // keeps no access modes.
             ("java/lang/invoke/MethodHandles", "lookup", _) => {
-                let caller = self.class(frame_class).map(|_| frame_class);
-                Ok(Some(host_invoke::lookup(caller)))
+                let caller = self.lookup_caller_class(frame_class);
+                Ok(Some(host_invoke::lookup(caller.as_deref())))
             }
             ("java/lang/invoke/MethodHandles$Lookup", "in", _) => {
                 Ok(Some(host_invoke::narrowed_lookup()))

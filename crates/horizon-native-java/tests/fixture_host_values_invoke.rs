@@ -10,8 +10,7 @@
 //! patterns, `Class.isInstance`, host collections). Each expected string is
 //! what its `main` printed on OpenJDK 25.0.5 (`javac --release 21`, two runs
 //! alike). `Counted` cases rest on something the run cannot know (an
-//! identity hash, a handle's exact class, `lookup()`'s caller) and must count
-//! it.
+//! identity hash, a handle's exact class) and must count it.
 
 #[path = "support/javac_fixture.rs"]
 mod javac_fixture;
@@ -84,7 +83,7 @@ const CASES: &[(&str, Outcome)] = &[
     ("twoLookups", Counted),
     ("handleClass", Counted),
     ("typeHash", Counted),
-    ("callerLookup", Counted),
+    ("callerLookup", Exact("demo.Invoke")),
     (
         "generic",
         Exact("type1,handle,lookup,other,|truetruefalse|[(int)String]true|10"),

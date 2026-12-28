@@ -569,6 +569,51 @@ fn value_shapes_a_site_cannot_serve_are_refused_with_a_reason() {
     );
 }
 
+// A `MethodHandles.lookup()` call in a Mixin callback runs merged into the
+// mixin's target, so the lookup names the target, not the mixin class.
+#[test]
+fn lookup_in_mixin_callback_records_the_merged_target() {
+    let fixture = Fixture::build(
+        "lookup-caller",
+        &[(
+            "LookupMixin",
+            "@Mixin(PlayerList.class) public class LookupMixin {\n    @Inject(method = \"remove\", at = @At(\"HEAD\"))\n    private static void leaving(ServerPlayer player, CallbackInfo ci) {\n        HookSink.mark(java.lang.invoke.MethodHandles.lookup().toString());\n    }\n}\n",
+        )],
+    );
+    let jar = fixture.load();
+    let weave = jar.plan_load_time_weave_with_game_hooks(MixinSide::Server);
+    assert_eq!(
+        weave
+            .game_hooks
+            .iter()
+            .map(|plan| (plan.plan.callback.owner.as_str(), plan.hook))
+            .collect::<Vec<_>>(),
+        [("demo/LookupMixin", "java_player_list_remove")],
+        "skipped: {:#?}",
+        weave.skipped
+    );
+    let registrations = jar.register_game_hooks(&weave).unwrap();
+    let mut host = StdHost::new();
+    fire(
+        &jar,
+        &registrations,
+        &mut host,
+        "java_player_list_remove",
+        &[Value::Ref(Some("game/player/1.0".into()))],
+        None,
+    )
+    .unwrap();
+    assert_eq!(
+        sink(&host),
+        [(
+            "mark".to_owned(),
+            vec![Value::Ref(Some(
+                "net.minecraft.server.players.PlayerList".into()
+            ))]
+        )]
+    );
+}
+
 // Config plugins (an answering plugin, a declined Mixin, a plugin whose
 // apply hook does work) are covered by `fixture_mixin_plugins.rs`, against
 // the real `IMixinConfigPlugin` descriptors.

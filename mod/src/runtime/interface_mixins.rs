@@ -2789,6 +2789,28 @@ impl<H: Host> Runtime<'_, H> {
             .unwrap_or_default()
     }
 
+    /// The class a `MethodHandles.lookup()` call in `frame_class` records as its
+    /// caller.
+    ///
+    /// Mixin merges a `@Mixin` class's methods into its target, so code in a
+    /// mixin frame runs inside the target class: the caller is the mixin's
+    /// target, never the mixin's own binary name. A mixin whose target is not
+    /// one class (no target, several targets, or a class real Mixin rejects)
+    /// leaves the caller unknown (`None`). Any other class is its own caller
+    /// when the runtime holds it.
+    pub(crate) fn lookup_caller_class(&self, frame_class: &str) -> Option<String> {
+        if let Some(meta) = self.runtime_mixin_index().meta.get(frame_class) {
+            if meta.invalid.is_some() {
+                return None;
+            }
+            return match meta.targets.as_slice() {
+                [target] => Some(target.clone()),
+                _ => None,
+            };
+        }
+        self.class(frame_class).map(|_| frame_class.to_owned())
+    }
+
     /// Never run a static `@Shadow` method's placeholder body: a frame about to run one
     /// (reached through a method reference, a handle, or an unresolved call site) calls
     /// the target instead, or counts the call when there is no exact target.

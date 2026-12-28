@@ -112,7 +112,7 @@ public class Invoke {
   /** MethodType.hashCode mixes Class identity hashes: counted. */
   public static String typeHash() { return "" + (type().hashCode() == type().hashCode()); }
 
-  /** lookup()'s class is its caller, which the runtime does not record: counted. */
+  /** lookup()'s class is its caller, which the runtime records as the frame's class. */
   public static String callerLookup() { return MethodHandles.lookup().toString(); }
 
   /** Type switches, patterns, Class.isInstance and host collections reach the kind's row. */
