@@ -1053,6 +1053,10 @@ impl<H: Host> Runtime<'_, H> {
         if *a == Value::Ref(None) {
             return Ok(false);
         }
+        // No buffer or coder equals `null`; comparing two of them is not modelled.
+        if *b == Value::Ref(None) && crate::charset_coder::is_coder_or_buffer(a) {
+            return Ok(false);
+        }
         let is_kotlin_collection = |value: &Value| {
             matches!(
                 value,
