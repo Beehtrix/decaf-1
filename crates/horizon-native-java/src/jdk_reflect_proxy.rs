@@ -206,6 +206,11 @@ impl<H: Host> Runtime<'_, H> {
             if !seen.insert(super_name.clone()) {
                 continue;
             }
+            if seen.len() > MAX_SUPERCLASS_WALK {
+                // The chain is deeper than the bounded walk: whether a
+                // supertype answers is no longer proven, so callers count.
+                return true;
+            }
             if let Some(parent) = self.class(&super_name) {
                 let parent_is_interface = crate::jdk_model::class_access_flags(parent)
                     .is_some_and(|flags| flags & 0x0200 != 0);
@@ -289,6 +294,31 @@ impl<H: Host> Runtime<'_, H> {
             (None, None) => true,
             _ => false,
         }
+    }
+
+    /// Whether a held member with class-file `access` flags can be looked up
+    /// through `receiver`: public members pass; a full-privilege lookup on the
+    /// exact `privateLookupIn` target passes for any visibility; a same-package
+    /// peer passes unless the member is private; anything else is counted.
+    fn lookup_member_is_accessible(
+        &self,
+        receiver: Option<&Value>,
+        class: &str,
+        access: u16,
+    ) -> bool {
+        if access & 0x0001 != 0 {
+            return true;
+        }
+        let Some(value) = receiver else {
+            return false;
+        };
+        if host_invoke::lookup_mode(value) != Some("full") {
+            return false;
+        }
+        if host_invoke::lookup_has_target(value, class) {
+            return true;
+        }
+        self.lookup_package_target_is_accessible(value, class) && access & 0x0002 == 0
     }
 
     /// The proxy and method-handle calls this module answers, or `None`.
@@ -748,7 +778,15 @@ impl<H: Host> Runtime<'_, H> {
                 // `checkSymbolicClass(refc)` runs first: a null class is a
                 // NullPointerException, and an opaque operand is counted.
                 let class = match args.first() {
-                    Some(Value::Ref(None)) | None => return Err(npe(None)),
+                    Some(Value::Ref(None)) | None => {
+                        return Err(npe(if r.name == "findVirtual" {
+                            Some(
+                                "Cannot invoke \"java.lang.Class.isInterface()\" because \"refc\" is null",
+                            )
+                        } else {
+                            None
+                        }));
+                    }
                     Some(value) => match crate::host_class::class_name(value) {
                         Some(class) => class.replace('.', "/"),
                         None => return self.host.unknown_operand_call(r).map(Some),
@@ -785,7 +823,11 @@ impl<H: Host> Runtime<'_, H> {
                 // a reserved `<...>` name a NoSuchMethodException; an opaque
                 // operand is counted.
                 let name = match args.get(1) {
-                    Some(Value::Ref(None)) | None => return Err(npe(None)),
+                    Some(Value::Ref(None)) | None => {
+                        return Err(npe(Some(
+                            "Cannot invoke \"String.startsWith(String)\" because \"name\" is null",
+                        )));
+                    }
                     Some(value) => match expect_ref(value) {
                         Some(name) => name.clone(),
                         None => return self.host.unknown_operand_call(r).map(Some),
@@ -798,35 +840,37 @@ impl<H: Host> Runtime<'_, H> {
                 }
                 let wanted_static = r.name == "findStatic";
                 let Some(file) = self.class(&class) else {
-                    if !self.host.models_class(&class) {
-                        // A library type (including primitives and arrays)
-                        // whose method table the model does not hold: count
-                        // the lookup rather than guess Java's answer.
-                        return self.host.unknown_operand_call(r).map(Some);
+                    if wanted_static && self.host.models_class(&class) {
+                        // Static misses on host-modelled classes keep the
+                        // #747 fallback answer. Virtual misses have no
+                        // authoritative method table here and are counted.
+                        return no_such_lookup_method(&class, &name, &descriptor, "Static")
+                            .map(Err)
+                            .unwrap_or_else(|| self.host.unknown_operand_call(r).map(Some));
                     }
-                    let Some(kind) =
-                        lookup_kind(wanted_static, crate::host_class::table_is_interface(&class))
-                    else {
-                        return self.host.unknown_operand_call(r).map(Some);
-                    };
-                    return no_such_lookup_method(&class, &name, &descriptor, kind)
-                        .map(Err)
-                        .unwrap_or_else(|| self.host.unknown_operand_call(r).map(Some));
+                    // A library type (including primitives and arrays), or a
+                    // host-modelled type (the JDK, the game) whose method
+                    // table the model does not hold: count the lookup rather
+                    // than guess Java's answer.
+                    return self.host.unknown_operand_call(r).map(Some);
                 };
                 let interface =
                     crate::jdk_model::class_access_flags(file).map(|flags| flags & 0x0200 != 0);
-                let mut matching = false;
+                let mut matching = None;
                 let mut wrong_kind = false;
                 for method in &file.methods {
                     if method.name == name && method.descriptor == descriptor {
                         if method.is_static() == wanted_static {
-                            matching = true;
+                            matching = Some(method.access);
                             break;
                         }
                         wrong_kind = true;
                     }
                 }
-                if matching {
+                if let Some(access) = matching {
+                    if !self.lookup_member_is_accessible(receiver, &class, access) {
+                        return self.host.unknown_operand_call(r).map(Some);
+                    }
                     return Ok(method_handles::direct_handle(
                         if wanted_static { "static" } else { "virtual" },
                         &class,
@@ -848,7 +892,7 @@ impl<H: Host> Runtime<'_, H> {
                         })
                     && (interface != Some(true)
                         || !matches!(name.as_str(), "clone" | "finalize" | "wait0"));
-                if wrong_kind || object_method_on_static {
+                if wrong_kind {
                     let Some(kind) = lookup_kind(wanted_static, interface) else {
                         return self.host.unknown_operand_call(r).map(Some);
                     };
@@ -858,6 +902,14 @@ impl<H: Host> Runtime<'_, H> {
                 }
                 if self.has_unheld_supertype(file, wanted_static, &name, &descriptor) {
                     return self.host.unknown_operand_call(r).map(Some);
+                }
+                if object_method_on_static {
+                    let Some(kind) = lookup_kind(wanted_static, interface) else {
+                        return self.host.unknown_operand_call(r).map(Some);
+                    };
+                    return illegal_access_lookup_method(&class, &name, &descriptor, kind)
+                        .map(Err)
+                        .unwrap_or_else(|| self.host.unknown_operand_call(r).map(Some));
                 }
                 let Some(kind) = lookup_kind(wanted_static, interface) else {
                     return self.host.unknown_operand_call(r).map(Some);
@@ -874,7 +926,11 @@ impl<H: Host> Runtime<'_, H> {
                 // A null class is a NullPointerException; an opaque operand is
                 // counted instead of guessed.
                 let class = match args.first() {
-                    Some(Value::Ref(None)) | None => return Err(npe(None)),
+                    Some(Value::Ref(None)) | None => {
+                        return Err(npe(Some(
+                            "Cannot invoke \"java.lang.Class.isArray()\" because \"refc\" is null",
+                        )));
+                    }
                     Some(value) => match crate::host_class::class_name(value) {
                         Some(class) => class.replace('.', "/"),
                         None => return self.host.unknown_operand_call(r).map(Some),
@@ -907,9 +963,9 @@ impl<H: Host> Runtime<'_, H> {
                 if !matches!(lookup_mode, Some("public" | "full")) || !target_accessible {
                     return self.host.unknown_operand_call(r).map(Some);
                 }
-                // A null constructor type is a NullPointerException before any
-                // class or name check.
-                if matches!(args.get(1), Some(Value::Ref(None))) {
+                // A null constructor type (or a missing argument) is a
+                // NullPointerException before any class or name check.
+                if matches!(args.get(1), Some(Value::Ref(None)) | None) {
                     return Err(npe(None));
                 }
                 let Some(descriptor) = args
@@ -930,8 +986,10 @@ impl<H: Host> Runtime<'_, H> {
                         .map(Err)
                         .unwrap_or_else(|| self.host.unknown_operand_call(r).map(Some));
                 };
-                let found = file.method("<init>", &descriptor).is_some();
-                if found {
+                if let Some(constructor) = file.method("<init>", &descriptor) {
+                    if !self.lookup_member_is_accessible(receiver, &class, constructor.access) {
+                        return self.host.unknown_operand_call(r).map(Some);
+                    }
                     return Ok(method_handles::direct_handle(
                         "new",
                         &class,

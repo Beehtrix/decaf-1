@@ -51,6 +51,36 @@ public class Probe {
 
     public static class Audit {}
 
+    public static class BaseWait0 {
+        public static void wait0(long millis) {}
+    }
+
+    public static class SubWait0 extends BaseWait0 {}
+
+    public static class PublicMembers {
+        private PublicMembers() {}
+
+        private static Object hidden() {
+            return null;
+        }
+
+        public static Object shown() {
+            return null;
+        }
+    }
+
+    public static class PrivateTarget {
+        private PrivateTarget() {}
+
+        private static Object hidden() {
+            return null;
+        }
+
+        private Object hiddenVirt() {
+            return null;
+        }
+    }
+
     public static class BaseHeld {
         public void baseVirt() {}
 
@@ -505,9 +535,9 @@ public class Probe {
         try {
             MethodHandles.publicLookup()
                 .findVirtual(Runnable.class, "missing", MethodType.methodType(void.class));
-            return "found";
+            return "counted";
         } catch (NoSuchMethodException missing) {
-            return missing.getMessage();
+            return "nsme:" + missing.getMessage();
         }
     }
 
@@ -644,11 +674,11 @@ public class Probe {
         try {
             MethodHandles.publicLookup()
                 .findVirtual(java.util.regex.Pattern.class, "missing", MethodType.methodType(void.class));
-            return "found";
+            return "counted";
         } catch (NoSuchMethodException missing) {
-            return "nsme";
+            return "nsme:" + missing.getMessage();
         } catch (IllegalAccessException denied) {
-            return "iae";
+            return "iae:" + denied.getMessage();
         }
     }
 
@@ -746,6 +776,139 @@ public class Probe {
         }
         return out;
     }
+
+    public static String inheritedStaticObjectMethodLookup() throws Throwable {
+        try {
+            MethodHandles.publicLookup()
+                .findStatic(SubWait0.class, "wait0", MethodType.methodType(void.class, long.class));
+            return "counted";
+        } catch (Throwable thrown) {
+            return thrown.getClass().getSimpleName() + ":" + thrown.getMessage();
+        }
+    }
+
+    public static String publicLookupNonPublicMembers() throws Throwable {
+        String out = "";
+        try {
+            MethodHandles.publicLookup()
+                .findStatic(PublicMembers.class, "hidden", MethodType.methodType(Object.class));
+            out += "stat-done";
+        } catch (Throwable thrown) {
+            out += "stat-threw:" + thrown.getClass().getSimpleName() + ":" + thrown.getMessage();
+        }
+        try {
+            MethodHandles.publicLookup()
+                .findConstructor(PublicMembers.class, MethodType.methodType(void.class));
+            out += "|ctor-done";
+        } catch (Throwable thrown) {
+            out += "|ctor-threw:" + thrown.getClass().getSimpleName() + ":" + thrown.getMessage();
+        }
+        try {
+            MethodHandles.publicLookup()
+                .findStatic(PublicMembers.class, "shown", MethodType.methodType(Object.class));
+            out += "|shown-done";
+        } catch (Throwable thrown) {
+            out += "|shown-threw:" + thrown.getClass().getSimpleName() + ":" + thrown.getMessage();
+        }
+        return out;
+    }
+
+    public static String peerPrivateLookups() throws Throwable {
+        MethodHandles.Lookup lookup =
+            MethodHandles.privateLookupIn(PeerAnchor2.class, MethodHandles.lookup());
+        String out = "";
+        try {
+            lookup.findStatic(PeerTarget2.class, "privStat", MethodType.methodType(Object.class));
+            out += "stat-done";
+        } catch (Throwable thrown) {
+            out += "stat-threw:" + thrown.getClass().getSimpleName() + ":" + thrown.getMessage();
+        }
+        try {
+            lookup.findVirtual(PeerTarget2.class, "privVirt", MethodType.methodType(Object.class));
+            out += "|virt-done";
+        } catch (Throwable thrown) {
+            out += "|virt-threw:" + thrown.getClass().getSimpleName() + ":" + thrown.getMessage();
+        }
+        try {
+            lookup.findConstructor(PeerTarget2.class, MethodType.methodType(void.class));
+            out += "|ctor-done";
+        } catch (Throwable thrown) {
+            out += "|ctor-threw:" + thrown.getClass().getSimpleName() + ":" + thrown.getMessage();
+        }
+        try {
+            lookup.findStatic(PeerTarget2.class, "pkgStat", MethodType.methodType(Object.class));
+            out += "|pkg-done";
+        } catch (Throwable thrown) {
+            out += "|pkg-threw:" + thrown.getClass().getSimpleName() + ":" + thrown.getMessage();
+        }
+        return out;
+    }
+
+    public static String privateTargetPrivateMembers() throws Throwable {
+        MethodHandles.Lookup lookup =
+            MethodHandles.privateLookupIn(PrivateTarget.class, MethodHandles.lookup());
+        String out = "";
+        try {
+            lookup.findStatic(PrivateTarget.class, "hidden", MethodType.methodType(Object.class));
+            out += "stat-done";
+        } catch (Throwable thrown) {
+            out += "stat-threw:" + thrown.getClass().getSimpleName() + ":" + thrown.getMessage();
+        }
+        try {
+            lookup.findVirtual(PrivateTarget.class, "hiddenVirt", MethodType.methodType(Object.class));
+            out += "|virt-done";
+        } catch (Throwable thrown) {
+            out += "|virt-threw:" + thrown.getClass().getSimpleName() + ":" + thrown.getMessage();
+        }
+        try {
+            lookup.findConstructor(PrivateTarget.class, MethodType.methodType(void.class));
+            out += "|ctor-done";
+        } catch (Throwable thrown) {
+            out += "|ctor-threw:" + thrown.getClass().getSimpleName() + ":" + thrown.getMessage();
+        }
+        return out;
+    }
+
+    public static String nullLookupMessages() throws Throwable {
+        String out = "";
+        try {
+            MethodHandles.publicLookup().findStatic(null, "x", MethodType.methodType(void.class));
+            out += "s-found";
+        } catch (Throwable thrown) {
+            out += "s:" + thrown.getClass().getSimpleName() + ":" + thrown.getMessage();
+        }
+        try {
+            MethodHandles.publicLookup().findVirtual(null, "x", MethodType.methodType(void.class));
+            out += "|v-found";
+        } catch (Throwable thrown) {
+            out += "|v:" + thrown.getClass().getSimpleName() + ":" + thrown.getMessage();
+        }
+        try {
+            MethodHandles.publicLookup().findConstructor(null, MethodType.methodType(void.class));
+            out += "|c-found";
+        } catch (Throwable thrown) {
+            out += "|c:" + thrown.getClass().getSimpleName() + ":" + thrown.getMessage();
+        }
+        try {
+            MethodHandles.publicLookup().findStatic(String.class, null, MethodType.methodType(void.class));
+            out += "|sn-found";
+        } catch (Throwable thrown) {
+            out += "|sn:" + thrown.getClass().getSimpleName() + ":" + thrown.getMessage();
+        }
+        try {
+            MethodHandles.publicLookup().findVirtual(String.class, null, MethodType.methodType(void.class));
+            out += "|vn-found";
+        } catch (Throwable thrown) {
+            out += "|vn:" + thrown.getClass().getSimpleName() + ":" + thrown.getMessage();
+        }
+        try {
+            MethodHandles.publicLookup().findConstructor(String.class, null);
+            out += "|cn-found";
+        } catch (Throwable thrown) {
+            out += "|cn:" + thrown.getClass().getSimpleName() + ":" + thrown.getMessage();
+        }
+        return out;
+    }
 }
 
 class PackageAnchor {
@@ -764,6 +927,28 @@ class PackagePeer {
     }
 
     Object peerVirt() {
+        return null;
+    }
+}
+
+class PeerAnchor2 {
+    static Object anchorStatic() {
+        return null;
+    }
+}
+
+class PeerTarget2 {
+    private static Object privStat() {
+        return null;
+    }
+
+    private Object privVirt() {
+        return null;
+    }
+
+    private PeerTarget2() {}
+
+    static Object pkgStat() {
         return null;
     }
 }
@@ -982,11 +1167,11 @@ fn recorded_private_lookup_package_access_allows_same_package_members() {
 }
 
 #[test]
-fn exported_jdk_class_virtual_miss_is_definite() {
+fn exported_jdk_class_virtual_miss_is_counted() {
     let fixture = Fixture::build("exported-jdk-class");
     let (text, counted) = fixture.text_and_count("exportedJdkClassVirtualMiss");
-    assert_eq!(text, "nsme");
-    assert_eq!(counted, 0);
+    assert_eq!(text, "counted");
+    assert_eq!(counted, 1);
 }
 
 #[test]
@@ -1135,14 +1320,11 @@ fn opaque_lookup_operands_are_counted_instead_of_throwing_npe() {
 }
 
 #[test]
-fn host_interface_virtual_miss_uses_invoke_interface() {
+fn host_interface_virtual_miss_is_counted() {
     let fixture = Fixture::build("host-interface");
     let (text, counted) = fixture.text_and_count("hostInterfaceMiss");
-    assert_eq!(
-        text,
-        "no such method: java.lang.Runnable.missing()void/invokeInterface"
-    );
-    assert_eq!(counted, 0);
+    assert_eq!(text, "counted");
+    assert_eq!(counted, 1);
 }
 
 #[test]
@@ -1152,6 +1334,54 @@ fn constructor_miss_on_held_interface_is_definite() {
     assert_eq!(
         text,
         "no such constructor: demo.Probe$Child.<init>()void/newInvokeSpecial"
+    );
+    assert_eq!(counted, 0);
+}
+
+#[test]
+fn inherited_object_method_on_static_is_counted_before_wrong_kind_rejection() {
+    let fixture = Fixture::build("inherited-wait0");
+    let (text, counted) = fixture.text_and_count("inheritedStaticObjectMethodLookup");
+    assert_eq!(text, "counted");
+    assert_eq!(counted, 1);
+}
+
+#[test]
+fn public_lookup_on_held_class_rejects_non_public_members() {
+    let fixture = Fixture::build("public-members");
+    let (text, counted) = fixture.text_and_count("publicLookupNonPublicMembers");
+    assert_eq!(text, "stat-done|ctor-done|shown-done");
+    assert_eq!(counted, 2);
+}
+
+#[test]
+fn same_package_peer_private_members_are_counted() {
+    let fixture = Fixture::build("peer-private");
+    let (text, counted) = fixture.text_and_count("peerPrivateLookups");
+    assert_eq!(text, "stat-done|virt-done|ctor-done|pkg-done");
+    assert_eq!(counted, 3);
+}
+
+#[test]
+fn exact_private_lookup_target_allows_private_members() {
+    let fixture = Fixture::build("private-target-private");
+    let (text, counted) = fixture.text_and_count("privateTargetPrivateMembers");
+    assert_eq!(text, "stat-done|virt-done|ctor-done");
+    assert_eq!(counted, 0);
+}
+
+#[test]
+fn null_lookup_operands_pin_java_25_messages() {
+    let fixture = Fixture::build("null-messages");
+    let (text, counted) = fixture.text_and_count("nullLookupMessages");
+    assert_eq!(
+        text,
+        "s:NullPointerException:null".to_owned()
+            + "|v:NullPointerException:Cannot invoke \"java.lang.Class.isInterface()\" because \"refc\" is null"
+            + "|c:NullPointerException:Cannot invoke \"java.lang.Class.isArray()\" because \"refc\" is null"
+            + "|sn:NullPointerException:Cannot invoke \"String.startsWith(String)\" because \"name\" is null"
+            + "|vn:NullPointerException:Cannot invoke \"String.startsWith(String)\" because \"name\" is null"
+            + "|cn:NullPointerException:null"
     );
     assert_eq!(counted, 0);
 }

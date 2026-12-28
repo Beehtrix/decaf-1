@@ -148,7 +148,7 @@ pub(crate) fn lookup_has_target(value: &Value, class: &str) -> bool {
     }
     matches!(
         handle.values().as_deref(),
-        Some([_, Value::Ref(Some(target))]) if target == class
+        Some([Value::Ref(Some(mode)), Value::Ref(Some(target))]) if mode == "full" && target == class
     )
 }
 
