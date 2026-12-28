@@ -2803,7 +2803,8 @@ impl<H: Host> Runtime<'_, H> {
     /// or plugin gate keeps off its target is an ordinary class: it is its own
     /// caller when the runtime holds it.
     pub(crate) fn lookup_caller_class(&self, frame_class: &str) -> Option<String> {
-        if let Some(meta) = self.runtime_mixin_index().meta.get(frame_class) {
+        let index = self.runtime_mixin_index();
+        if let Some(meta) = index.meta.get(frame_class) {
             if meta.invalid.is_some() {
                 return None;
             }
@@ -2813,7 +2814,41 @@ impl<H: Host> Runtime<'_, H> {
                 _ => None,
             };
         }
+        // A nested class of an applied `@Mixin` class (`M$Helper`) is relocated
+        // by Mixin's `innerClasses` transformation, so its runtime class name is
+        // not the source name: leave the caller unknown. An unapplied mixin's
+        // nested class is not relocated and stays its own caller.
+        let mut enclosing = frame_class;
+        while let Some((outer, _)) = enclosing.rsplit_once('$') {
+            if let Some(meta) = index.meta.get(outer) {
+                if meta.invalid.is_some() || !matches!(meta.targets.as_slice(), [_]) {
+                    return None;
+                }
+                if !meta.applied_targets.is_empty() {
+                    return None;
+                }
+                break;
+            }
+            enclosing = outer;
+        }
         self.class(frame_class).map(|_| frame_class.to_owned())
+    }
+
+    /// The applied target of `@Mixin` class `mixin` when a `MethodHandles.lookup()`
+    /// made in that target (its recorded lookup class is `caller`) names the mixin's
+    /// own class literal: Mixin rewrites `Mixin.class` in merged code to its target,
+    /// so a lookup of the mixin's own member is a lookup on the merged target.
+    pub(crate) fn merged_mixin_target(&self, mixin: &str, caller: &str) -> Option<String> {
+        let meta = self.runtime_mixin_index().meta.get(mixin)?;
+        if meta.invalid.is_some() {
+            return None;
+        }
+        match meta.targets.as_slice() {
+            [target] if target == caller && meta.applied_targets.contains(target) => {
+                Some(target.clone())
+            }
+            _ => None,
+        }
     }
 
     /// Never run a static `@Shadow` method's placeholder body: a frame about to run one

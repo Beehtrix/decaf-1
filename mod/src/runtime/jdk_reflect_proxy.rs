@@ -336,6 +336,46 @@ impl<H: Host> Runtime<'_, H> {
         Ok(self.lookup_package_target_is_accessible(value, class) && access & 0x0002 == 0)
     }
 
+    /// Whether `value` is a full-privilege lookup on the applied target of
+    /// `@Mixin` class `class`: Mixin rewrites a merged method's own class literal
+    /// (`Mixin.class`) to that target, so the literal names the target there.
+    fn is_merged_mixin_target_of(&self, value: &Value, class: &str) -> bool {
+        host_invoke::lookup_class(value)
+            .is_some_and(|caller| self.merged_mixin_target(class, &caller).is_some())
+    }
+
+    /// Whether a member lookup on `class` through `receiver` is a merged mixin
+    /// self-lookup: the lookup runs as an applied mixin's target, Mixin rewrites
+    /// the mixin's own class literal to that target, and the target declares no
+    /// method of the same name and descriptor that would win name resolution
+    /// after the rewrite.
+    fn merged_mixin_self_member_accessible(
+        &self,
+        receiver: Option<&Value>,
+        class: &str,
+        name: &str,
+        descriptor: &str,
+        wanted_static: bool,
+    ) -> bool {
+        let Some(target) = receiver
+            .and_then(host_invoke::lookup_class)
+            .and_then(|caller| self.merged_mixin_target(class, &caller))
+        else {
+            return false;
+        };
+        let Some(file) = self.class(&target) else {
+            return false;
+        };
+        if file
+            .methods
+            .iter()
+            .any(|method| method.name == name && method.descriptor == descriptor)
+        {
+            return false;
+        }
+        !self.has_unheld_supertype(file, wanted_static, name, descriptor)
+    }
+
     /// The proxy and method-handle calls this module answers, or `None`.
     pub(super) fn invoke_reflect_proxy(
         &mut self,
@@ -823,6 +863,7 @@ impl<H: Host> Runtime<'_, H> {
                         && receiver.is_some_and(|value| {
                             host_invoke::lookup_has_target(value, &class)
                                 || self.lookup_package_target_is_accessible(value, &class)
+                                || self.is_merged_mixin_target_of(value, &class)
                         }));
                 if !matches!(lookup_mode, Some("public" | "full")) || !target_accessible {
                     return self.host.unknown_operand_call(r).map(Some);
@@ -889,7 +930,15 @@ impl<H: Host> Runtime<'_, H> {
                     }
                 }
                 if let Some(access) = matching {
-                    if !self.lookup_member_is_accessible(receiver, &class, access)? {
+                    if !self.lookup_member_is_accessible(receiver, &class, access)?
+                        && !self.merged_mixin_self_member_accessible(
+                            receiver,
+                            &class,
+                            &name,
+                            &descriptor,
+                            wanted_static,
+                        )
+                    {
                         return self.host.unknown_operand_call(r).map(Some);
                     }
                     return Ok(method_handles::direct_handle(

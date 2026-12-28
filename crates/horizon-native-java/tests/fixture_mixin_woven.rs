@@ -1376,3 +1376,212 @@ public abstract class ValueMixin {
         marks(&[("target", 0), ("return", 0), ("after", 3)])
     );
 }
+
+/// [`run_woven_main`], also returning the host calls the run could not answer.
+fn run_woven_main_counted(
+    jar: &NativeJar,
+    weave: &horizon_native_java::LoadTimeMixinWeave,
+) -> (Vec<(String, i32)>, Vec<(String, usize)>) {
+    let mut host = jar
+        .seed_host(StdHost::new())
+        .with_mixin_bridge_instances(&weave.classes)
+        .unwrap();
+    jar.execute("demoprobe.Main", None, "main", &mut host)
+        .unwrap();
+    let marks = probe_marks(&host);
+    let counted = host.unknown_host_calls();
+    (marks, counted)
+}
+
+const HELPER_MAIN: &str = r#"package demoprobe;
+public final class Main {
+    public void onInitialize() {
+        Target.run();
+    }
+}
+"#;
+
+const HELPER_TARGET: &str = r#"package demoprobe;
+public final class Target {
+    public static void run() { Probe.mark("target", 0); }
+}
+"#;
+
+/// An applied mixin runs merged into its target, and Mixin rewrites the mixin's
+/// own class literal (`HelperMixin.class`) to that target. A lookup of the
+/// mixin's own private static helper is therefore a valid own-class lookup, not
+/// a counted one.
+#[test]
+fn an_applied_mixins_private_static_helper_lookup_is_answered() {
+    let fixture = Fixture::build(
+        "mixin-self-helper",
+        "RUNTIME",
+        &[
+            ("demoprobe/Main.java", HELPER_MAIN),
+            ("demoprobe/Target.java", HELPER_TARGET),
+            (
+                "demo/HelperMixin.java",
+                r#"package demo;
+import demoprobe.Probe;
+import demoprobe.Target;
+import java.lang.invoke.MethodHandles;
+import java.lang.invoke.MethodType;
+import org.spongepowered.asm.mixin.Mixin;
+import org.spongepowered.asm.mixin.injection.At;
+import org.spongepowered.asm.mixin.injection.Inject;
+@Mixin(Target.class)
+public abstract class HelperMixin {
+    private static int helper() { return 7; }
+    @Inject(method = "run()V", at = @At("HEAD"))
+    private static void head() {
+        try {
+            int value = (int) MethodHandles.lookup()
+                .findStatic(HelperMixin.class, "helper", MethodType.methodType(int.class))
+                .invokeExact();
+            Probe.mark("helper", value);
+        } catch (Throwable thrown) {
+            Probe.mark("threw", 1);
+        }
+    }
+}
+"#,
+            ),
+        ],
+        &[(
+            "demo.mixins.json",
+            r#"{"package":"demo","mixins":["HelperMixin"]}"#,
+        )],
+    );
+    let (jar, weave) = woven(fixture.load(), MixinSide::Server);
+    assert_eq!(weave.woven.len(), 1, "{:#?}", weave.woven);
+    assert!(weave.skipped.is_empty(), "{:#?}", weave.skipped);
+    let (marks, counted) = run_woven_main_counted(&jar, &weave);
+    assert_eq!(marks, marks_of(&[("helper", 7), ("target", 0)]));
+    assert!(
+        counted
+            .iter()
+            .all(|(call, _)| call.starts_with("demoprobe/Probe#mark")),
+        "{counted:?}"
+    );
+}
+
+/// When the target declares its own method of the same name and descriptor,
+/// name resolution after the literal rewrite finds the target's member, not the
+/// mixin's helper: the lookup is counted instead of answered with the wrong
+/// member.
+#[test]
+fn an_applied_mixins_helper_lookup_counts_when_the_target_declares_one() {
+    let fixture = Fixture::build(
+        "mixin-self-helper-collision",
+        "RUNTIME",
+        &[
+            ("demoprobe/Main.java", HELPER_MAIN),
+            (
+                "demoprobe/Target.java",
+                r#"package demoprobe;
+public final class Target {
+    private static int helper() { return 1; }
+    public static void run() { Probe.mark("target", 0); }
+}
+"#,
+            ),
+            (
+                "demo/HelperMixin.java",
+                r#"package demo;
+import demoprobe.Probe;
+import demoprobe.Target;
+import java.lang.invoke.MethodHandles;
+import java.lang.invoke.MethodType;
+import org.spongepowered.asm.mixin.Mixin;
+import org.spongepowered.asm.mixin.injection.At;
+import org.spongepowered.asm.mixin.injection.Inject;
+@Mixin(Target.class)
+public abstract class HelperMixin {
+    private static int helper() { return 7; }
+    @Inject(method = "run()V", at = @At("HEAD"))
+    private static void head() {
+        try {
+            MethodHandles.lookup()
+                .findStatic(HelperMixin.class, "helper", MethodType.methodType(int.class));
+            Probe.mark("found", 1);
+        } catch (Throwable thrown) {
+            Probe.mark("threw", 1);
+        }
+    }
+}
+"#,
+            ),
+        ],
+        &[(
+            "demo.mixins.json",
+            r#"{"package":"demo","mixins":["HelperMixin"]}"#,
+        )],
+    );
+    let (jar, weave) = woven(fixture.load(), MixinSide::Server);
+    let (marks, counted) = run_woven_main_counted(&jar, &weave);
+    assert_eq!(marks, marks_of(&[("found", 1), ("target", 0)]));
+    assert!(
+        counted
+            .iter()
+            .any(|(call, _)| call.contains("MethodHandles$Lookup#findStatic")),
+        "{counted:?}"
+    );
+}
+
+/// A nested helper class of an applied mixin is relocated by Mixin's
+/// `innerClasses` transformation, so its source binary name is not its runtime
+/// name: `lookup()` there leaves the caller unknown and counts its
+/// `toString()` rather than publishing the source name.
+#[test]
+fn a_relocated_mixin_inner_class_lookup_caller_is_counted() {
+    let fixture = Fixture::build(
+        "mixin-inner-caller",
+        "RUNTIME",
+        &[
+            ("demoprobe/Main.java", HELPER_MAIN),
+            ("demoprobe/Target.java", HELPER_TARGET),
+            (
+                "demo/NestedMixin.java",
+                r#"package demo;
+import demoprobe.Probe;
+import demoprobe.Target;
+import org.spongepowered.asm.mixin.Mixin;
+import org.spongepowered.asm.mixin.injection.At;
+import org.spongepowered.asm.mixin.injection.Inject;
+@Mixin(Target.class)
+public abstract class NestedMixin {
+    static final class Helper {
+        static void touch() {
+            java.lang.invoke.MethodHandles.lookup().toString();
+        }
+    }
+    @Inject(method = "run()V", at = @At("HEAD"))
+    private static void head() {
+        Helper.touch();
+        Probe.mark("done", 0);
+    }
+}
+"#,
+            ),
+        ],
+        &[(
+            "demo.mixins.json",
+            r#"{"package":"demo","mixins":["NestedMixin"]}"#,
+        )],
+    );
+    let (jar, weave) = woven(fixture.load(), MixinSide::Server);
+    assert_eq!(weave.woven.len(), 1, "{:#?}", weave.woven);
+    let (marks, counted) = run_woven_main_counted(&jar, &weave);
+    assert_eq!(marks, marks_of(&[("done", 0), ("target", 0)]));
+    assert!(
+        counted
+            .iter()
+            .any(|(call, _)| call.contains("MethodHandles$Lookup#toString")),
+        "the relocated caller must stay counted: {counted:?}"
+    );
+}
+
+/// The existing helper's name for a slice of marks.
+fn marks_of(calls: &[(&str, i32)]) -> Vec<(String, i32)> {
+    marks(calls)
+}
