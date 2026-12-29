@@ -43,5 +43,36 @@ public class Equality { static StringBuilder L=new StringBuilder();
  public static String skip_crossLen(){ return t(N(1,LEN,"1","a"),N(1-1,LEN,"2","a")); }
  public static String skip_empty(){ return t(N(1,LEN,""),Map.of()); }
  public static String skip_listValues(){ return t(N(1,LEN,""),N(1,null,"")); }
+ static String ask(java.util.function.BooleanSupplier s){ L.setLength(0); String r; try{ r=""+s.getAsBoolean();}catch(RuntimeException e){r=e.toString();} return r+" | "+L; }
+ static Map.Entry<Object,Object> E(Object k,Object v){ return new AbstractMap.SimpleEntry<>(k,v); }
+ static Map one(int q,Object v){ Map m=q==0?new TreeMap():new ConcurrentSkipListMap(); m.put("k",v); return m; }
+ public static String tree_entryContains(){ Map m=one(0,new V("s1")); return ask(()->m.entrySet().contains(E("k",new V("s2")))); }
+ public static String tree_entryContainsOther(){ Map m=one(0,new V("s1")); return ask(()->m.entrySet().contains(E("k",new V("t2")))); }
+ public static String tree_entryContainsSame(){ V v=new V("s1"); Map m=one(0,v); return ask(()->m.entrySet().contains(E("k",v))); }
+ public static String tree_entryContainsNullArg(){ Map m=one(0,new V("s1")); return ask(()->m.entrySet().contains(E("k",null))); }
+ public static String tree_entryContainsString(){ Map m=one(0,new V("s1")); return ask(()->m.entrySet().contains(E("k","s2"))); }
+ public static String tree_entryContainsMissing(){ Map m=one(0,new V("s1")); return ask(()->m.entrySet().contains(E("j",new V("s2")))); }
+ public static String tree_entryContainsAll(){ Map m=one(0,new V("s1")); return ask(()->m.entrySet().containsAll(List.of(E("k",new V("s2"))))); }
+ public static String tree_entrySetEquals(){ Map m=one(0,new V("s1")); Set o=new HashSet(); o.add(E("k",new V("s2"))); return ask(()->m.entrySet().equals(o)); }
+ public static String tree_unmodEntryContains(){ Map m=one(0,new V("s1")); return ask(()->Collections.unmodifiableMap(m).entrySet().contains(E("k",new V("s2")))); }
+ public static String tree_unmodEntryContainsAll(){ Map m=one(0,new V("s1")); return ask(()->Collections.unmodifiableMap(m).entrySet().containsAll(List.of(E("k",new V("s2"))))); }
+ public static String tree_removeValue(){ Map m=one(0,new V("s1")); return ask(()->m.remove("k",new V("s2"))); }
+ public static String tree_replaceValue(){ Map m=one(0,new V("s1")); return ask(()->m.replace("k",new V("s2"),"z")); }
+ public static String tree_containsValue(){ Map m=one(0,new V("s1")); return ask(()->m.containsValue(new V("s2"))); }
+ public static String skip_entryContains(){ Map m=one(1,new V("s1")); return ask(()->m.entrySet().contains(E("k",new V("s2")))); }
+ public static String skip_entryContainsOther(){ Map m=one(1,new V("s1")); return ask(()->m.entrySet().contains(E("k",new V("t2")))); }
+ public static String skip_entryContainsSame(){ V v=new V("s1"); Map m=one(1,v); return ask(()->m.entrySet().contains(E("k",v))); }
+ public static String skip_entryContainsNullArg(){ Map m=one(1,new V("s1")); return ask(()->m.entrySet().contains(E("k",null))); }
+ public static String skip_entryContainsString(){ Map m=one(1,new V("s1")); return ask(()->m.entrySet().contains(E("k","s2"))); }
+ public static String skip_entryContainsMissing(){ Map m=one(1,new V("s1")); return ask(()->m.entrySet().contains(E("j",new V("s2")))); }
+ public static String skip_entryContainsAll(){ Map m=one(1,new V("s1")); return ask(()->m.entrySet().containsAll(List.of(E("k",new V("s2"))))); }
+ public static String skip_entrySetEquals(){ Map m=one(1,new V("s1")); Set o=new HashSet(); o.add(E("k",new V("s2"))); return ask(()->m.entrySet().equals(o)); }
+ public static String skip_unmodEntryContains(){ Map m=one(1,new V("s1")); return ask(()->Collections.unmodifiableMap(m).entrySet().contains(E("k",new V("s2")))); }
+ public static String skip_unmodEntryContainsAll(){ Map m=one(1,new V("s1")); return ask(()->Collections.unmodifiableMap(m).entrySet().containsAll(List.of(E("k",new V("s2"))))); }
+ public static String skip_removeValue(){ Map m=one(1,new V("s1")); return ask(()->m.remove("k",new V("s2"))); }
+ public static String skip_replaceValue(){ Map m=one(1,new V("s1")); return ask(()->m.replace("k",new V("s2"),"z")); }
+ public static String skip_containsValue(){ Map m=one(1,new V("s1")); return ask(()->m.containsValue(new V("s2"))); }
+ public static String tree_entryContainsNullBoth(){ Map m=one(0,null); return ask(()->m.entrySet().contains(E("k",null))); }
+ public static String tree_entryContainsNullStored(){ Map m=one(0,null); return ask(()->m.entrySet().contains(E("k",new V("s2")))); }
   public static void main(String[] a) throws Exception { for (String m : a) { String v; try { v = (String) Equality.class.getMethod(m).invoke(null); } catch (java.lang.reflect.InvocationTargetException e) { v = "EXC " + e.getCause(); } System.out.println(m + "=" + v.replace("\n", "\\n")); } }
 }

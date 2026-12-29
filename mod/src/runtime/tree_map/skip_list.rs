@@ -459,7 +459,7 @@ impl<H: Host> Runtime<'_, H> {
             (tree, values) = (live, now);
             if remove && holds(&answer) {
                 // The iterator's `remove()` is `remove(key)`.
-                if let Some(node) = self.skip_find(call, &tree, &current.key)? {
+                if let Some(node) = self.skip_find(call, &tree, &current.key, Walk::Find)? {
                     self.skip_delete(call, &mut tree, node, &mut values);
                 }
                 removed = true;
@@ -500,7 +500,7 @@ impl<H: Host> Runtime<'_, H> {
             };
             (tree, values) = (live, now);
             if holds(&answer)
-                && let Some(node) = self.skip_find(call, &tree, &current.key)?
+                && let Some(node) = self.skip_find(call, &tree, &current.key, Walk::Find)?
             {
                 let Some(equal) = self.equals_unwritten(
                     call,
@@ -864,8 +864,9 @@ impl<H: Host> Runtime<'_, H> {
         call: &SkipCall,
         tree: &RedBlackTree,
         key: &Value,
+        walk: Walk,
     ) -> Result<Option<usize>, NativeError> {
-        let found = self.tree_get(tree, call.comparator, key);
+        let found = self.tree_get(tree, call.comparator, key, walk);
         if found.is_err() {
             self.host.store_red_black_tree(call.marker, tree.clone());
         }
@@ -881,7 +882,7 @@ impl<H: Host> Runtime<'_, H> {
         key: &Value,
         value: &Value,
     ) -> Result<(), NativeError> {
-        let placed = match self.tree_search(&tree, call.comparator, key) {
+        let placed = match self.tree_search(&tree, call.comparator, key, Walk::Insert) {
             // The first key is compared with itself.
             Ok(Ok(None)) => self
                 .tree_compare(call.comparator, key, key)
@@ -911,7 +912,7 @@ impl<H: Host> Runtime<'_, H> {
         key: &Value,
     ) -> Result<Option<Value>, NativeError> {
         let values = self.skip_values(call)?;
-        if let Some(node) = self.skip_find(call, &tree, key)? {
+        if let Some(node) = self.skip_find(call, &tree, key, Walk::Get)? {
             let value = value_of(&values, &tree.node(node).key.clone());
             self.host.store_red_black_tree(call.marker, tree);
             return Ok(Some(value));
@@ -930,7 +931,7 @@ impl<H: Host> Runtime<'_, H> {
             self.host.store_red_black_tree(call.marker, tree);
             return Ok(Some(NULL));
         }
-        if let Some(node) = self.skip_find(call, &tree, key)? {
+        if let Some(node) = self.skip_find(call, &tree, key, Walk::Insert)? {
             let kept = value_of(&values, &tree.node(node).key.clone());
             self.host.store_red_black_tree(call.marker, tree);
             return Ok(Some(kept));
@@ -952,7 +953,7 @@ impl<H: Host> Runtime<'_, H> {
         let key = &args[0];
         let mut values = self.skip_values(call)?;
         loop {
-            let found = self.skip_find(call, &tree, key)?;
+            let found = self.skip_find(call, &tree, key, Walk::Find)?;
             let held = Held::at(&tree, found);
             let (old, written) = found.map_or((NULL, 0), |node| {
                 let node = tree.node(node);
@@ -982,7 +983,7 @@ impl<H: Host> Runtime<'_, H> {
                     self.host.store_red_black_tree(call.marker, tree);
                     return Ok(Some(NULL));
                 }
-                if self.skip_find(call, &tree, key)?.is_none() {
+                if self.skip_find(call, &tree, key, Walk::Insert)?.is_none() {
                     self.skip_insert(call, tree, &mut values, key, &value)?;
                     return Ok(Some(value));
                 }
@@ -990,7 +991,7 @@ impl<H: Host> Runtime<'_, H> {
             };
             if value == NULL {
                 // `remove(key, old)`: found again, and compared with `equals`.
-                let Some(node) = self.skip_find(call, &tree, key)? else {
+                let Some(node) = self.skip_find(call, &tree, key, Walk::Find)? else {
                     continue;
                 };
                 let stored = tree.node(node).key.clone();

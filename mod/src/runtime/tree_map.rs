@@ -44,6 +44,29 @@ use super::*;
 use object_methods::CollectionKind;
 use std::collections::HashMap;
 
+/// What a skip list of JDK 25 does with its comparator for one call.
+#[derive(Clone, Copy, PartialEq)]
+enum Walk {
+    /// `doGet`: `get` and what asks through it.
+    Get,
+    /// The walk down to a key that is not inserted: writes and navigation.
+    Find,
+    /// The same walk for a key that may be inserted.
+    Insert,
+}
+
+impl Walk {
+    /// Whether a list that has held one key asks exactly once, as the tree does, whatever
+    /// levels it drew. `order` is the sought key's against that key.
+    fn asks_once(self, order: std::cmp::Ordering) -> bool {
+        match order {
+            std::cmp::Ordering::Less => false,
+            std::cmp::Ordering::Equal => self == Walk::Get,
+            std::cmp::Ordering::Greater => self != Walk::Insert,
+        }
+    }
+}
+
 /// One node: its key and links.
 #[derive(Clone, Debug, PartialEq)]
 struct Node {
@@ -100,6 +123,11 @@ impl RedBlackTree {
     /// How many node slots the tree has used (freed ones included).
     pub(crate) fn slots(&self) -> usize {
         self.nodes.len()
+    }
+
+    /// No second key was ever inserted.
+    fn one_key(&self) -> bool {
+        self.mod_count < 2 && self.by_key.len() < 2
     }
 
     /// The tree's `modCount` (its structure changes with it).
@@ -754,16 +782,16 @@ impl<H: Host> Runtime<'_, H> {
         tree: &RedBlackTree,
         comparator: &Option<Value>,
         key: &Value,
+        walk: Walk,
     ) -> Result<Result<Option<(usize, bool)>, usize>, NativeError> {
         let Some(mut t) = tree.root else {
             return Ok(Ok(None));
         };
-        self.note_skip_order(tree, comparator, key)?;
         if comparator.is_none() && *key == Value::Ref(None) {
             return Err(thrown("java/lang/NullPointerException"));
         }
         loop {
-            let cmp = self.tree_compare(comparator, key, &tree.node(t).key.clone())?;
+            let cmp = self.tree_step(tree, comparator, key, t, walk)?;
             let next = match cmp.cmp(&0) {
                 std::cmp::Ordering::Less => tree.node(t).left,
                 std::cmp::Ordering::Greater => tree.node(t).right,
@@ -782,6 +810,7 @@ impl<H: Host> Runtime<'_, H> {
         tree: &RedBlackTree,
         comparator: &Option<Value>,
         key: &Value,
+        walk: Walk,
     ) -> Result<Option<usize>, NativeError> {
         if tree.root.is_none() {
             if comparator.is_none() && *key == Value::Ref(None) {
@@ -789,7 +818,7 @@ impl<H: Host> Runtime<'_, H> {
             }
             return Ok(None);
         }
-        Ok(self.tree_search(tree, comparator, key)?.err())
+        Ok(self.tree_search(tree, comparator, key, walk)?.err())
     }
 
     /// The `getCeilingEntry`/`getFloorEntry`/`getHigherEntry`/
@@ -801,10 +830,9 @@ impl<H: Host> Runtime<'_, H> {
         key: &Value,
         nearest: Nearest,
     ) -> Result<Option<usize>, NativeError> {
-        self.note_skip_order(tree, comparator, key)?;
         let mut p = tree.root;
         while let Some(at) = p {
-            let cmp = self.tree_compare(comparator, key, &tree.node(at).key.clone())?;
+            let cmp = self.tree_step(tree, comparator, key, at, Walk::Find)?;
             // Go left when the key is below this node (or not above it, for
             // `higher`), right when above (or not below it, for `lower`).
             let go_left = match nearest {
@@ -934,7 +962,7 @@ impl<H: Host> Runtime<'_, H> {
                 tree.tainted = true;
                 continue;
             }
-            match self.tree_search(tree, comparator, key)? {
+            match self.tree_search(tree, comparator, key, Walk::Insert)? {
                 Ok(None) => tree.root = Some(tree.new_node(key.clone(), None)),
                 Ok(Some((parent, left))) => tree.add_entry(key.clone(), parent, left),
                 Err(_) => tree.tainted = true,
@@ -1231,7 +1259,7 @@ impl<H: Host> Runtime<'_, H> {
         let answer = match (map, name, args) {
             (true, "put" | "putIfAbsent", [key, value]) | (false, "add", [key @ value]) => {
                 let value = if map { value.clone() } else { Value::Int(1) };
-                match self.tree_search(tree, comparator, key)? {
+                match self.tree_search(tree, comparator, key, Walk::Insert)? {
                     Ok(None) => {
                         // `addEntryToEmptyMap`: `compare(key, key)` first.
                         self.tree_compare(comparator, key, key)?;
@@ -1256,7 +1284,7 @@ impl<H: Host> Runtime<'_, H> {
                 }
             }
             (true, "get" | "containsKey", [key]) | (false, "contains", [key]) => {
-                let found = self.tree_get(tree, comparator, key)?;
+                let found = self.tree_get(tree, comparator, key, Walk::Get)?;
                 match (name, found) {
                     ("get", Some(node)) => value_of(&values, &tree.node(node).key.clone()),
                     ("get", None) => Value::Ref(None),
@@ -1266,13 +1294,15 @@ impl<H: Host> Runtime<'_, H> {
             (true, "getOrDefault", [key, default]) => {
                 // `Map.getOrDefault`: `get`, then `containsKey` for a null. A skip
                 // list, which holds no null, walks once.
-                let found = self.tree_get(tree, comparator, key)?;
+                let found = self.tree_get(tree, comparator, key, Walk::Get)?;
                 let value = found.map_or(Value::Ref(None), |node| {
                     value_of(&values, &tree.node(node).key.clone())
                 });
                 if value != Value::Ref(None) {
                     value
-                } else if !kind.concurrent && self.tree_get(tree, comparator, key)?.is_some() {
+                } else if !kind.concurrent
+                    && self.tree_get(tree, comparator, key, Walk::Get)?.is_some()
+                {
                     Value::Ref(None)
                 } else {
                     default.clone()
@@ -1289,7 +1319,7 @@ impl<H: Host> Runtime<'_, H> {
             // `TreeMap` has `Map.remove(key, value)`: `get`, `containsKey` for
             // a null, then `remove`. A skip list walks once.
             (true, "remove", [key, value]) => {
-                let found = self.tree_get(tree, comparator, key)?;
+                let found = self.tree_get(tree, comparator, key, Walk::Find)?;
                 let stored = found.map_or(Value::Ref(None), |node| {
                     value_of(&values, &tree.node(node).key.clone())
                 });
@@ -1298,7 +1328,7 @@ impl<H: Host> Runtime<'_, H> {
                     (true, _) => found.is_some() && self.java_equals(value, &stored)?,
                     (false, Value::Ref(None)) => {
                         *value == Value::Ref(None)
-                            && self.tree_get(tree, comparator, key)?.is_some()
+                            && self.tree_get(tree, comparator, key, Walk::Find)?.is_some()
                     }
                     (false, _) => self.java_equals(&stored, value)?,
                 };
@@ -1309,7 +1339,7 @@ impl<H: Host> Runtime<'_, H> {
                 let doomed = match (equal, kind.concurrent) {
                     (false, _) => None,
                     (true, true) => found,
-                    (true, false) => self.tree_get(tree, comparator, key)?,
+                    (true, false) => self.tree_get(tree, comparator, key, Walk::Find)?,
                 };
                 if let Some(node) = doomed {
                     values.remove(&collection_item_marker(&tree.node(node).key.clone()));
@@ -1318,7 +1348,7 @@ impl<H: Host> Runtime<'_, H> {
                 Value::Int(i32::from(doomed.is_some()))
             }
             (true, "replace", [key, old, new]) => {
-                let found = self.tree_get(tree, comparator, key)?;
+                let found = self.tree_get(tree, comparator, key, Walk::Find)?;
                 let mut replaced = false;
                 if let Some(node) = found {
                     let stored_key = tree.node(node).key.clone();
@@ -1340,7 +1370,7 @@ impl<H: Host> Runtime<'_, H> {
                 Value::Int(i32::from(replaced))
             }
             (_, "remove", [key]) if r.descriptor.ends_with(")Ljava/lang/Object;") || !map => {
-                match self.tree_get(tree, comparator, key)? {
+                match self.tree_get(tree, comparator, key, Walk::Find)? {
                     Some(node) => {
                         let stored = tree.node(node).key.clone();
                         let old = values
@@ -1354,7 +1384,7 @@ impl<H: Host> Runtime<'_, H> {
                 }
             }
             (true, "replace", [key, value]) if r.descriptor.ends_with(")Ljava/lang/Object;") => {
-                match self.tree_get(tree, comparator, key)? {
+                match self.tree_get(tree, comparator, key, Walk::Find)? {
                     Some(node) => {
                         let stored = tree.node(node).key.clone();
                         tree.value_stored(node);
@@ -1430,6 +1460,10 @@ impl<H: Host> Runtime<'_, H> {
                     name,
                     "pollFirstEntry" | "pollLastEntry" | "pollFirst" | "pollLast"
                 ) {
+                    // Unlinking what was taken may compare, once there are levels.
+                    if !tree.one_key() {
+                        self.note_skip_order(tree, comparator, &key)?;
+                    }
                     values.remove(&collection_item_marker(&key));
                     tree.delete_entry(node);
                 }
@@ -1581,7 +1615,7 @@ impl<H: Host> Runtime<'_, H> {
             if kind.concurrent && (*key == NULL || (map && value == NULL)) {
                 return Err(thrown("java/lang/NullPointerException"));
             }
-            match self.tree_search(tree, comparator, key)? {
+            match self.tree_search(tree, comparator, key, Walk::Insert)? {
                 Ok(None) => {
                     self.tree_compare(comparator, key, key)?;
                     tree.root = Some(tree.new_node(key.clone(), None));
@@ -1955,10 +1989,10 @@ impl<H: Host> Runtime<'_, H> {
         // The walk: `Err(node)` for the key's entry, `Ok(place)` for where a
         // new key goes (`None`: the empty map).
         let searched = if callback == TreeCallback::ComputeIfPresent {
-            self.tree_get(&tree, comparator, &key)
+            self.tree_get(&tree, comparator, &key, Walk::Find)
                 .map(|found| found.map_or(Ok(None), Err))
         } else {
-            self.tree_search(&tree, comparator, &key)
+            self.tree_search(&tree, comparator, &key, Walk::Insert)
         };
         let found = match searched {
             Ok(found) => found,
@@ -2190,6 +2224,7 @@ impl<H: Host> Runtime<'_, H> {
         r: &MethodRef,
         tree: &mut RedBlackTree,
         values: &mut BTreeMap<String, Value>,
+        comparator: &Option<Value>,
         mut doomed: impl FnMut(&mut Self, &Value) -> Result<Option<bool>, NativeError>,
     ) -> Result<bool, NativeError> {
         let mut modified = false;
@@ -2202,6 +2237,8 @@ impl<H: Host> Runtime<'_, H> {
                     if tree.node(node).left.is_some() && tree.node(node).right.is_some() {
                         next = Some(node);
                     }
+                    // A skip list's iterator removes by `remove(key)`.
+                    self.note_skip_order(tree, comparator, &key)?;
                     values.remove(&collection_item_marker(&key));
                     tree.delete_entry(node);
                     modified = true;
@@ -2264,7 +2301,10 @@ impl<H: Host> Runtime<'_, H> {
                     if kind.concurrent && *element == Value::Ref(None) {
                         return Err(thrown("java/lang/NullPointerException"));
                     }
-                    if self.tree_get(tree, comparator, element)?.is_none() {
+                    if self
+                        .tree_get(tree, comparator, element, Walk::Get)?
+                        .is_none()
+                    {
                         all = false;
                         break;
                     }
@@ -2277,7 +2317,7 @@ impl<H: Host> Runtime<'_, H> {
                     if kind.concurrent && *element == Value::Ref(None) {
                         return Err(thrown("java/lang/NullPointerException"));
                     }
-                    if let Some(node) = self.tree_get(tree, comparator, element)? {
+                    if let Some(node) = self.tree_get(tree, comparator, element, Walk::Find)? {
                         let key = tree.node(node).key.clone();
                         values.remove(&collection_item_marker(&key));
                         tree.delete_entry(node);
@@ -2289,7 +2329,7 @@ impl<H: Host> Runtime<'_, H> {
             name => {
                 let retain = name == "retainAll";
                 let other = other.clone();
-                self.tree_remove_where(r, tree, values, |this, key| {
+                self.tree_remove_where(r, tree, values, comparator, |this, key| {
                     Ok(this
                         .hash_aware_contains(&other, key)?
                         .map(|contained| contained != retain))
@@ -2331,7 +2371,7 @@ impl<H: Host> Runtime<'_, H> {
             return self.host.unknown_operand_call(r).map(|_| None);
         }
         for element in &others {
-            match self.tree_get(tree, comparator, element) {
+            match self.tree_get(tree, comparator, element, Walk::Get) {
                 Ok(Some(_)) => {}
                 Ok(None) => return Ok(Some(Value::Int(0))),
                 Err(NativeError::UncaughtException { class, .. })

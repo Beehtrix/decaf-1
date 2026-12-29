@@ -146,13 +146,14 @@ impl<H: Host> Runtime<'_, H> {
             None if found == Value::Ref(None) => return Ok(false),
             None => read(self, "getValue")?,
         };
-        Ok(match (skip, &found) {
-            (true, _) => self.java_equals(&found, &value)?,
-            (false, Value::Ref(None)) => {
+        // The stored value is asked, whatever the argument's is. Only a `TreeMap` holds
+        // `null`, which a key mapped to it matches against `null`.
+        Ok(match found {
+            Value::Ref(None) => {
                 value == Value::Ref(None)
                     && self.ask_map(map, "containsKey", CONTAINS, &key)? != Value::Int(0)
             }
-            (false, _) => value != Value::Ref(None) && self.java_equals(&value, &found)?,
+            found => self.java_equals(&found, &value)?,
         })
     }
 
@@ -278,16 +279,37 @@ impl<H: Host> Runtime<'_, H> {
             .map(Some)
     }
 
-    /// A skip list compares keys its random levels decide, so a comparison that does more
-    /// than answer shows a count the tree cannot know: counted. With fewer than two keys
-    /// ever in it there are no levels to differ.
+    /// One step of a walk down `tree`: `key` against the node `at`. A skip list compares
+    /// what its random levels decide, which [`Self::note_skip_order`] counts.
+    pub(super) fn tree_step(
+        &mut self,
+        tree: &RedBlackTree,
+        comparator: &Option<Value>,
+        key: &Value,
+        at: usize,
+        walk: Walk,
+    ) -> Result<i32, NativeError> {
+        // With one key ever, how often Java asks shows in the answer of this one step.
+        let one_key = tree.one_key();
+        if !one_key && tree.root == Some(at) {
+            self.note_skip_order(tree, comparator, key)?;
+        }
+        let cmp = self.tree_compare(comparator, key, &tree.node(at).key.clone())?;
+        if one_key && !walk.asks_once(cmp.cmp(&0)) {
+            self.note_skip_order(tree, comparator, key)?;
+        }
+        Ok(cmp)
+    }
+
+    /// A skip list asks as often as its random levels make it, so a comparison that does
+    /// more than answer shows a count the tree cannot know: counted.
     pub(super) fn note_skip_order(
         &mut self,
         tree: &RedBlackTree,
         comparator: &Option<Value>,
         key: &Value,
     ) -> Result<(), NativeError> {
-        if !tree.skip || (tree.mod_count < 2 && tree.by_key.len() < 2) {
+        if !tree.skip {
             return Ok(());
         }
         let class = self.interpreted_object_class(key);
