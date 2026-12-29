@@ -652,6 +652,16 @@ impl<H: Host> Runtime<'_, H> {
         for arg in args.iter() {
             self.refresh_set_from_map(arg)?;
         }
+        // A hash map's `equals` with a map that has a comparator
+        // (`tree_map.rs`).
+        if let (Some(map), "equals", "(Ljava/lang/Object;)Z", [other]) =
+            (receiver, r.name.as_str(), r.descriptor.as_str(), &*args)
+            && matches!(opcode, 0xb6 | 0xb9)
+            && self.is_sorted_collection(other)
+            && let Some(equal) = self.sorted_map_equals(map, other)?
+        {
+            return Ok(Some(Value::Int(i32::from(equal))));
+        }
         if let Some(answer) = self.map_view_copy(r, opcode, receiver, args)? {
             return Ok(answer);
         }
@@ -868,10 +878,20 @@ impl<H: Host> Runtime<'_, H> {
         {
             let action = args.first().cloned().unwrap_or(Value::Ref(None));
             let map = crate::jar_object::stored_value(&source);
+            if let Some(answer) = self.skip_view_walk(r, &map, &kind, &action)? {
+                return Ok(Some(Some(answer)));
+            }
             return match self.view_for_each(r, &map, &kind, &action)? {
                 Some(answer) => Ok(Some(Some(answer))),
                 None => Ok(None),
             };
+        }
+        if let ("contains", "(Ljava/lang/Object;)Z", [argument])
+        | ("containsAll", "(Ljava/util/Collection;)Z", [argument]) =
+            (r.name.as_str(), r.descriptor.as_str(), args)
+            && let Some(found) = self.sorted_view_contains(r, &marker, argument)?
+        {
+            return Ok(Some(Some(found)));
         }
         if self.host.is_view_copy(&marker)
             && r.name == "removeIf"
@@ -883,6 +903,12 @@ impl<H: Host> Runtime<'_, H> {
         }
         if self.host.is_view_copy(&marker) && java_immutable::is_mutator(&r.name) {
             return self.count_and_continue(r).map(Some);
+        }
+        if let ("equals", "(Ljava/lang/Object;)Z", [other]) =
+            (r.name.as_str(), r.descriptor.as_str(), args)
+            && let Some(equal) = self.skip_set_equals(r, receiver, other)?
+        {
+            return Ok(Some(Some(equal)));
         }
         // `equals` of a copy holding jar keys: the host compares markers.
         if self.host.is_view_copy(&marker)
