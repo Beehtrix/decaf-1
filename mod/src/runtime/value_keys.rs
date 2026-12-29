@@ -2376,7 +2376,36 @@ impl<H: Host> Runtime<'_, H> {
         if r.owner == "java/util/concurrent/CopyOnWriteArraySet" {
             return self.array_set_copy(r, receiver, args);
         }
+        if r.owner == "java/util/concurrent/CopyOnWriteArrayList"
+            && r.descriptor == "([Ljava/lang/Object;)V"
+        {
+            return self.array_list_of_array(r, receiver, args);
+        }
         self.construct_laid_out(r, receiver, args)
+    }
+
+    /// `new CopyOnWriteArrayList<>(array)`: a list of its own with the array's elements.
+    fn array_list_of_array(
+        &mut self,
+        r: &MethodRef,
+        receiver: &Value,
+        args: &[Value],
+    ) -> Result<Option<Value>, NativeError> {
+        let (Some(marker), [source]) = (expect_ref(receiver).cloned(), args) else {
+            return Ok(None);
+        };
+        let source = self.materialize_host_array(source.clone());
+        // A null array, or one an omitted call may have written, is left to
+        // the instruction's own checks.
+        let Some(elements) = self.owned_array(&source).map(std::borrow::Cow::into_owned) else {
+            return Ok(None);
+        };
+        self.host
+            .invoke_instance(&empty_constructor(&r.owner), receiver, &[])?;
+        if let Some(list) = self.host.collection_vec_mut(&marker) {
+            list.extend(elements);
+        }
+        Ok(Some(Value::Void))
     }
 
     /// `new ConcurrentHashMap(...)`, `new Properties(...)`,
