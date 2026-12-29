@@ -111,7 +111,7 @@ impl<H: Host> Runtime<'_, H> {
 
     /// The name one opening of an input stream goes by; `None` for anything else. The host
     /// hands the same marker out each time a jar resource is opened.
-    fn stream_id(&self, marker: &str) -> Option<String> {
+    pub(super) fn stream_id(&self, marker: &str) -> Option<String> {
         if self.io_stream_paths.contains_key(marker) {
             return Some(marker.to_owned());
         }

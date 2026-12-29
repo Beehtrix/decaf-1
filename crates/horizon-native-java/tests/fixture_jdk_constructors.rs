@@ -33,7 +33,12 @@ const COUNTED: &[(&str, &[&str])] = &[
     ),
     (
         "unknownCharset",
-        &["java/io/OutputStreamWriter#<init>(Ljava/io/OutputStream;Ljava/lang/String;)V"],
+        // Twice: the constructor's check of the name, and the writer family's
+        // own guard of it (`io_charset_guard`).
+        &[
+            "java/io/OutputStreamWriter#<init>(Ljava/io/OutputStream;Ljava/lang/String;)V",
+            "java/io/OutputStreamWriter#<init>(Ljava/io/OutputStream;Ljava/lang/String;)V",
+        ],
     ),
     (
         "priorityNullElement",
@@ -90,13 +95,6 @@ const COUNTED: &[(&str, &[&str])] = &[
         ],
     ),
     (
-        "hashtableNullValue",
-        &[
-            "java/util/Hashtable#<init>(Ljava/util/Map;)V",
-            "java/util/Hashtable#size()I",
-        ],
-    ),
-    (
         "lastLinkedShowing",
         &["java/util/LinkedList#forEach(Ljava/util/function/Consumer;)V"],
     ),
@@ -141,6 +139,17 @@ const COUNTED: &[(&str, &[&str])] = &[
 
 #[test]
 fn a_modelled_constructor_checks_and_calls_what_the_jdk_does() {
+    // Some rows nest more jar frames than a 2 MiB test thread holds in an
+    // unoptimised build (`frame_bound.rs`).
+    std::thread::Builder::new()
+        .stack_size(64 << 20)
+        .spawn(check_rows)
+        .unwrap()
+        .join()
+        .unwrap();
+}
+
+fn check_rows() {
     let fixture = javac_fixture::Fixture::build("jdk-constructors", &[("demo/Probe.java", PROBE)]);
     let mut failures = Vec::new();
     let mut counted = 0;

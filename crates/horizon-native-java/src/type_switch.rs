@@ -75,6 +75,18 @@ impl<H: Host> Runtime<'_, H> {
         }
         let start = usize::try_from(restart).unwrap_or(0);
         for (index, label) in labels.iter().enumerate().skip(start) {
+            // A list answers by its view class first, not by the class that
+            // stores it, as the `instanceof` opcode does.
+            let list = match label {
+                SwitchLabel::Class(class) => self.collection_instance_of(value, class).flatten(),
+                _ => None,
+            };
+            if let Some(matched) = list {
+                if matched {
+                    return Ok(index as i32);
+                }
+                continue;
+            }
             let matched = match (label, value) {
                 // An object as the `instanceof` opcode decides it: its class's
                 // chain, and a "no" counted only where the opcode counts one

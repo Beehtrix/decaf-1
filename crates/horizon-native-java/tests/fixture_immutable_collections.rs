@@ -1227,12 +1227,35 @@ fn reversed_sub_lists_read_their_list_live() {
     );
 }
 
-/// A write through a `subList` of a reversed view is not modelled: each one
-/// is counted, never applied to a copy.
+/// A write through a `subList` of a reversed view reaches the list, as JDK 25
+/// makes it; an iterator's `remove` (13), `replaceAll` (14) and
+/// `Collections.swap` (15) are counted.
 #[test]
-fn writes_through_reversed_sub_lists_are_counted() {
-    let fixture = fixture("writes-through-reversed-sub-lists-are-co");
-    for op in 0..20 {
+fn writes_through_reversed_sub_lists_reach_their_list() {
+    let fixture = fixture("writes-through-reversed-sub-lists-reach");
+    let java = [
+        "[5, 4, 3, 2, k][1, k, 2, 3, 4, 5, 6]",
+        "[k, 5, 4, 3, 2][1, 2, 3, 4, 5, k, 6]",
+        "[5, 4, 3, 2, k][1, k, 2, 3, 4, 5, 6]",
+        "[][1, 6]",
+        "[4, 3, 2][1, 2, 3, 4, 6]",
+        "[5, 4, 3][1, 3, 4, 5, 6]",
+        "[5, 3][1, 3, 5, 6]",
+        "[2, 3, 4, 5][1, 5, 4, 3, 2, 6]",
+        "[5, 4, k, 3, 2][1, 2, 3, k, 4, 5, 6]",
+        "[5, 4, 3, 2, k][1, k, 2, 3, 4, 5, 6]",
+        "[5, k, 4, 3, 2][1, 2, 3, 4, k, 5, 6]",
+        "[k, 4, 3, 2][1, 2, 3, 4, k, 6]",
+        "[4, 3, 2][1, 2, 3, 4, 6]",
+        "[4, 3, 2][1, 2, 3, 4, 6]",
+        "[k, k, k, k][1, k, k, k, k, 6]",
+        "[4, 5, 3, 2][1, 2, 3, 5, 4, 6]",
+        "[2, 3, 4, 5][1, 5, 4, 3, 2, 6]",
+        "[2, 3, 4, 5][1, 5, 4, 3, 2, 6]",
+        "[5, 4, 3, 2, k, l][1, l, k, 2, 3, 4, 5, 6]",
+        "[5, 4, 2][1, 2, 4, 5, 6]",
+    ];
+    for (op, expected) in java.iter().enumerate() {
         let method = format!("reversedWrite{op}");
         let mut host = fixture.jar.seed_host(StdHost::new());
         let answer = fixture.jar.invoke_method(
@@ -1242,7 +1265,15 @@ fn writes_through_reversed_sub_lists_are_counted() {
             None,
             &mut host,
         );
-        assert!(host.unknown_host_call_count() > 0, "{method}: {answer:?}");
+        if matches!(op, 13..=15) {
+            assert!(host.unknown_host_call_count() > 0, "{method}: {answer:?}");
+            continue;
+        }
+        assert!(
+            matches!(&answer, Ok(Value::Ref(Some(text))) if text == expected),
+            "{method}: {answer:?}, JDK 25: {expected}"
+        );
+        assert_eq!(host.unknown_host_call_count(), 0, "{method}");
     }
 }
 

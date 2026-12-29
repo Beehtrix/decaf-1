@@ -1248,15 +1248,14 @@ impl<H: Host> Runtime<'_, H> {
             }
         }
         // Counted: the order of a null among a priority queue's elements decides
-        // which comparison fails, and so the message; a `Hashtable` rejects a
-        // null key and a null value differently.
+        // which comparison fails, and so the message.
         if (called("java/util/concurrent/PriorityBlockingQueue", COLLECTION)
             && (self.overrides_iterator(&args[0]) || self.holds_null(&args[0])))
-            || (called("java/util/Hashtable", MAP) && self.holds_null(&args[0]))
             // An override may pass a null on to `super.put` or `super.putAll`,
             // which the host stores.
             || (through.is_some()
-                && (called("java/util/concurrent/ConcurrentHashMap", MAP)
+                && (called("java/util/Hashtable", MAP)
+                    || called("java/util/concurrent/ConcurrentHashMap", MAP)
                     || called("java/util/concurrent/ConcurrentSkipListMap", MAP))
                 && self.holds_null(&args[0]))
         {

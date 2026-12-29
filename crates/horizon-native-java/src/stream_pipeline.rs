@@ -905,12 +905,41 @@ impl<H: crate::Host> crate::Runtime<'_, H> {
         Ok(Some(crate::host_class::class_value("java/lang/String")))
     }
 
+    /// The class of the map a view was taken of, under any wrapper.
+    fn map_under(&self, map: &Value) -> Option<String> {
+        let marker = self.unwrap_collection_view_marker(map)?;
+        self.host_collection_class(&crate::jar_object::stored_value(&marker))
+    }
+
+    /// A parallel stream of a `ConcurrentHashMap`'s view meets the entries in
+    /// an order that follows how it was split: counted.
+    fn count_parallel_order(&mut self, r: &MethodRef, root: &str) -> Result<(), NativeError> {
+        let Some(origin) = self.pipelines.view_origins.get(root) else {
+            return Ok(());
+        };
+        if origin.entries.len() > 2
+            && matches!(
+                self.map_under(&origin.map).as_deref(),
+                Some("java/util/concurrent/ConcurrentHashMap" | "java/util/Properties")
+            )
+        {
+            self.host.unknown_operand_call(r)?;
+        }
+        Ok(())
+    }
+
     /// Mark a new stream parallel (`Collection.parallelStream()`).
-    pub(crate) fn mark_parallel_stream(&mut self, stream: &Value) {
+    pub(crate) fn mark_parallel_stream(
+        &mut self,
+        r: &MethodRef,
+        stream: &Value,
+    ) -> Result<(), NativeError> {
         if let Some(marker) = expect_ref(stream) {
             let root = self.root(marker);
+            self.count_parallel_order(r, &root)?;
             self.pipelines.parallel.insert(root);
         }
+        Ok(())
     }
 
     /// Mark a value-list source as `collection.stream()`: when the collection
@@ -939,6 +968,15 @@ impl<H: crate::Host> crate::Runtime<'_, H> {
         // traversal ends is counted.
         if let Some(map) = self.host.view_copy_source(source) {
             let map = crate::jar_object::stored_value(&map);
+            // A `WeakHashMap`'s spliterators walk its bins the other way than
+            // its iterators.
+            if self.map_under(&map).as_deref() == Some("java/util/WeakHashMap")
+                && let Ok(Some(order)) = self.walked_forwards(&map)
+                && let Some(entry) = self.streams.get_mut(marker)
+                && entry.values.len() == order.len()
+            {
+                entry.values = order.iter().map(|at| entry.values[*at].clone()).collect();
+            }
             let origin = ViewOrigin {
                 stamp: self.capture_mod_count(&map),
                 entries: crate::runtime_collection_values(self.host, &map).unwrap_or_default(),
@@ -1364,6 +1402,7 @@ impl<H: crate::Host> crate::Runtime<'_, H> {
                 // and answers the same stream.
                 let root = self.root(&stream);
                 if r.name == "parallel" {
+                    self.count_parallel_order(r, &root)?;
                     self.pipelines.parallel.insert(root);
                 } else {
                     self.pipelines.parallel.remove(&root);
