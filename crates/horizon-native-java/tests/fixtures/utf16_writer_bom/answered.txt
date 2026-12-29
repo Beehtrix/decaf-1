@@ -1822,15 +1822,27 @@ cs.string.name|UTF-8|ascii
 cs.string.name|x_y|ascii
 cs.string.name|US_ASCII|ascii
 cs.string.name|UTF-7|ascii
+cs.osw.name||ascii
+cs.osw.name|a b|ascii
+cs.osw.name|UTF-16BE |ascii
 cs.osw.name|utf8|ascii
 cs.osw.name|latin1|ascii
 cs.osw.name|UTF-8|ascii
+cs.osw.name|-x|ascii
+cs.isr.name||ascii
+cs.isr.name|a b|ascii
+cs.isr.name|UTF-16BE |ascii
+cs.isr.name|-x|ascii
 cs.fw.name|utf8|ascii
 cs.fw.name|latin1|ascii
 cs.fw.name|UTF-8|ascii
+cs.ps.name||ascii
+cs.ps.name|a b|ascii
+cs.ps.name|UTF-16BE |ascii
 cs.ps.name|utf8|ascii
 cs.ps.name|latin1|ascii
 cs.ps.name|UTF-8|ascii
+cs.ps.name|-x|ascii
 r4.f1.avail.isr|UTF-8|ascii
 r4.f1.fresh.isr|UTF-8|ascii
 r4.f1.fresh.br|UTF-8|ascii
