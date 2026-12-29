@@ -32417,35 +32417,92 @@ impl<H: Host> Runtime<'_, H> {
                     return Ok(Some(serializer));
                 }
                 let object = self.new_object(&callback.target.owner);
-                // Every class is built by the instruction itself, so a reference has every
-                // check and model a direct `new` has. No model is called from here.
-                if callback.target.owner != "java/lang/String" {
-                    let built = self.call_constructor(
+                if self
+                    .guard_operands(&callback.target, Some(&object), &values, true)?
+                    .is_some()
+                    // A source an omitted call may have changed is counted before any
+                    // model reads it, as `new` counts it.
+                    || self
+                        .count_if_uncertain_identity_operand(
+                            &callback.target,
+                            0xb7,
+                            Some(&object),
+                            &values,
+                        )?
+                        .is_some()
+                {
+                    return Ok(Some(object));
+                }
+                // `ConcurrentHashMap::new`, `HashMap::new`: the capacity or
+                // the map it is given (`hash_collections.rs`).
+                if self
+                    .invoke_hash_collection(&callback.target, 0xb7, Some(&object), &mut values)?
+                    .is_some()
+                {
+                    return Ok(Some(object));
+                }
+                // `TreeSet::new`, `ConcurrentSkipListMap::new`.
+                // `ArrayBlockingQueue::new`, `PriorityQueue::new`, with a direct
+                // `new`'s checks of its argument first.
+                if blocking_queue::is_queue_class(&callback.target.owner) {
+                    self.unordered_argument(&callback.target, &values)?;
+                    if let Some(answer) = self
+                        .mod_count_before(&callback.target, 0xb7, Some(&object), &values)?
+                        .and_then(|token| token.answer)
+                    {
+                        return Ok(Some(answer));
+                    }
+                }
+                if self
+                    .invoke_blocking_queue(&callback.target, 0xb7, Some(&object), &values)?
+                    .is_some()
+                    || self
+                        .invoke_priority_queue(&callback.target, 0xb7, Some(&object), &values)?
+                        .is_some()
+                    || self
+                        .invoke_tree_collection(&callback.target, 0xb7, Some(&object), &values)?
+                        .is_some()
+                {
+                    return Ok(Some(object));
+                }
+                // `StringBuilder::new`: the interpreter's own builder, as `new`
+                // and `<init>` make it (`jdk_string_builder.rs`).
+                let builder =
+                    self.invoke_string_builder(&callback.target, Some(&object), &values)?;
+                if builder.is_none()
+                    && callback.target.owner.starts_with("java/")
+                    && callback.target.owner != "java/lang/String"
+                {
+                    // The models of `new` + `invokespecial <init>`.
+                    self.call_constructor(
                         &callback.target.owner,
                         &callback.target.descriptor,
                         &object,
                         &values,
                     )?;
-                    return Ok(Some(built));
-                }
-                // A `String::new` form `build` left: counted, or the host's.
-                if self
-                    .guard_operands(&callback.target, Some(&object), &values, true)?
-                    .is_none()
+                } else if builder.is_none()
+                    && string_constructors::count(self, &callback.target)?.is_none()
                 {
-                    if string_constructors::count(self, &callback.target)?.is_some() {
-                        if let Some(key) = jar_object::object_key(&object) {
-                            self.counted_strings.insert(key.to_owned());
-                        }
-                    } else {
-                        let built = self.call_constructor(
-                            &callback.target.owner,
-                            &callback.target.descriptor,
-                            &object,
-                            &values,
-                        )?;
-                        return Ok(Some(built));
+                    let token =
+                        self.mod_count_before(&callback.target, 0xb7, Some(&object), &values)?;
+                    if let Some(answer) = token.as_ref().and_then(|token| token.answer.clone()) {
+                        return Ok(Some(answer));
                     }
+                    if self
+                        .construct_jdk(&callback.target, &object, &values)?
+                        .is_none()
+                    {
+                        self.host
+                            .invoke_instance(&callback.target, &object, &values)?;
+                    }
+                    if let Some(token) = token {
+                        self.mod_count_after(token, &Value::Void)?;
+                    }
+                } else if builder.is_none()
+                    && callback.target.owner == "java/lang/String"
+                    && let Some(key) = jar_object::object_key(&object)
+                {
+                    self.counted_strings.insert(key.to_owned());
                 }
                 return Ok(Some(object));
             }

@@ -66,10 +66,11 @@ fn a_constructor_reference_answers_and_counts_like_new() {
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
 
-/// `Pair` and `SoundEvent` are built as another value than the object `new` made. A reference
-/// answers that value too, with the counts `new` has, before any accessor and through each one.
+/// `Pair` and `SoundEvent` are built as another value than the object `new` made, which a
+/// reference cannot put in that object's place: it counts the constructor, never a silent
+/// success, and nothing read from the object is answered differently without a count.
 #[test]
-fn a_constructor_reference_keeps_what_the_constructor_put_in_place_of_the_object() {
+fn a_reference_to_a_constructor_that_replaces_the_object_is_counted() {
     let fixture = javac_fixture::Fixture::build(
         "constructor-refs-replaced",
         &[
@@ -91,30 +92,36 @@ fn a_constructor_reference_keeps_what_the_constructor_put_in_place_of_the_object
         );
         (format!("{answer:?}"), host.unknown_host_calls())
     };
-    for (class, accessors) in [
-        ("pair", ["", "First", "Second"]),
-        ("sound", ["", "Location", "Range"]),
+    for (class, ctor, accessors) in [
+        (
+            "pair",
+            "com/mojang/datafixers/util/Pair#<init>",
+            ["First", "Second"],
+        ),
+        (
+            "sound",
+            "net/minecraft/sounds/SoundEvent#<init>",
+            ["Location", "Range"],
+        ),
     ] {
+        // The object itself, before anything reads it.
+        let (object, calls) = run(&format!("{class}Ref"));
+        assert!(object.contains("kind: JarObject"), "{class}Ref: {object}");
+        assert!(
+            calls.len() == 1 && calls[0].0.starts_with(ctor) && calls[0].1 == 1,
+            "{class}Ref: {calls:?}"
+        );
         for accessor in accessors {
             let direct = run(&format!("{class}New{accessor}"));
             let reference = run(&format!("{class}Ref{accessor}"));
-            assert!(direct.1.is_empty(), "{class}New{accessor}: {direct:?}");
             assert!(
-                direct.0.starts_with("Ok("),
+                direct.0.starts_with("Ok(") && direct.1.is_empty(),
                 "{class}New{accessor}: {direct:?}"
             );
-            // The object's own key carries a serial, which the lambda before it moved: the
-            // object compares by its kind, what each accessor reads by its value.
-            let kind = |text: &str| text.split("key:").next().unwrap().to_owned();
-            if accessor.is_empty() {
-                assert_eq!(
-                    (kind(&reference.0), &reference.1),
-                    (kind(&direct.0), &direct.1),
-                    "{class}Ref"
-                );
-            } else {
-                assert_eq!(reference, direct, "{class}Ref{accessor}");
-            }
+            assert!(
+                reference == direct || !reference.1.is_empty(),
+                "{class}Ref{accessor}: {reference:?}, new: {direct:?}"
+            );
         }
     }
 }

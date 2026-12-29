@@ -205,14 +205,6 @@ fn build_site(
             (parameters, return_desc(descriptor).into())
         }
     };
-    // A constructor's site answers its receiver: a call that puts another value in the object's
-    // place rewrites this frame's local, and the site's caller has no other way to see it.
-    let constructs = kind == Site::Special && name == "<init>";
-    let returns = if constructs {
-        "Ljava/lang/Object;".to_owned()
-    } else {
-        returns
-    };
     let method_descriptor = format!("({}){returns}", parameters.concat());
     let mut code = Vec::new();
     let mut slot: u16 = 0;
@@ -255,10 +247,6 @@ fn build_site(
             code.push(0xc1);
             code.extend_from_slice(&index.to_be_bytes());
         }
-    }
-    if constructs {
-        // `aload_0`
-        code.push(0x2a);
     }
     code.push(if kind == Site::InstanceOf {
         0xac
@@ -401,16 +389,14 @@ impl<H: Host> Runtime<'_, H> {
     }
 
     /// `invokespecial owner.<init> descriptor` on an object under
-    /// construction, through a call-site frame. Answers the object to go on
-    /// with: `receiver`, or what the constructor put in its place (a `Pair`,
-    /// a `SoundEvent`).
+    /// construction, through a call-site frame.
     pub(crate) fn call_constructor(
         &mut self,
         owner: &str,
         descriptor: &str,
         receiver: &Value,
         args: &[Value],
-    ) -> Result<Value, NativeError> {
+    ) -> Result<(), NativeError> {
         let r = MethodRef {
             owner: owner.to_owned(),
             name: "<init>".to_owned(),
@@ -419,7 +405,7 @@ impl<H: Host> Runtime<'_, H> {
         let mut values = Vec::with_capacity(args.len() + 1);
         values.push(receiver.clone());
         values.extend_from_slice(args);
-        self.run_site(Site::Special, &r, &values)
+        self.run_site(Site::Special, &r, &values).map(|_| ())
     }
 
     /// `owner.name(args)` as `invokestatic`, through a call-site frame.
