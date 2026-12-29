@@ -489,6 +489,14 @@ impl<H: Host> Runtime<'_, H> {
             {
                 return Ok(Lookup::Unknown);
             }
+            // A `SimpleEntry` hashes its key and value, so one holding a
+            // `hashCode` that may change can be missed even by itself.
+            if table.len() > 0
+                && let Some((name, held)) = self.simple_entry_parts(key)
+                && !(self.silent_equality(&name, 0) && self.silent_equality(&held, 0))
+            {
+                return Ok(Lookup::Unknown);
+            }
             // A handle whose hash the row cannot give: Java's hash may still
             // put it in a stored handle's bucket (two `Collector.of` records
             // of the same lambdas are equal, with equal hashes). Its row's
