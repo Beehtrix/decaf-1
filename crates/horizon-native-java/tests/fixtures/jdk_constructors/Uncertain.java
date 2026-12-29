@@ -130,4 +130,49 @@ public class Uncertain {
     public static String errorDetailCleared() {
         return row(() -> new AssertionError(emptied("a")).getMessage());
     }
+
+    static class Queue extends LinkedBlockingQueue<String> {
+        Queue(Collection<String> source) {
+            super(source);
+        }
+    }
+
+    public static String linkedQueueOfViewOfCleared() {
+        return row(() -> new LinkedBlockingQueue<>(
+                Collections.unmodifiableList(emptied((String) null))).size());
+    }
+
+    public static String superQueueOfViewOfCleared() {
+        return row(() -> new Queue(
+                Collections.unmodifiableList(emptied((String) null))).size());
+    }
+
+    public static String arrayQueueOfViewOfCleared() {
+        return row(() -> new ArrayBlockingQueue<>(
+                1, false, Collections.unmodifiableList(emptied("a", "b"))).size());
+    }
+
+    public static String concurrentMapOfViewOfCleared() {
+        return row(() -> {
+            Map<String, String> map = new HashMap<>();
+            map.put("k", null);
+            lib.Init.clearMap(map);
+            return new ConcurrentHashMap<>(Collections.unmodifiableMap(map)).size();
+        });
+    }
+
+    public static String identityCopyOfViewOfFilled() {
+        return row(() -> {
+            new Id(Collections.unmodifiableMap(filled()));
+            return puts;
+        });
+    }
+
+    public static String identityRefOfViewOfFilled() {
+        return row(() -> {
+            Function<Map<String, String>, Id> make = Id::new;
+            make.apply(Collections.unmodifiableMap(filled()));
+            return puts;
+        });
+    }
 }

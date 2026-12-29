@@ -255,6 +255,30 @@ const UNCERTAIN_ROWS: &[(&str, &str)] = &[
         "errorDetailCleared",
         "java/lang/Object#toString()Ljava/lang/String;",
     ),
+    (
+        "linkedQueueOfViewOfCleared",
+        "java/util/concurrent/LinkedBlockingQueue#<init>(Ljava/util/Collection;)V",
+    ),
+    (
+        "superQueueOfViewOfCleared",
+        "java/util/concurrent/LinkedBlockingQueue#<init>(Ljava/util/Collection;)V",
+    ),
+    (
+        "arrayQueueOfViewOfCleared",
+        "java/util/concurrent/ArrayBlockingQueue#<init>(IZLjava/util/Collection;)V",
+    ),
+    (
+        "concurrentMapOfViewOfCleared",
+        "java/util/concurrent/ConcurrentHashMap#<init>(Ljava/util/Map;)V",
+    ),
+    (
+        "identityCopyOfViewOfFilled",
+        "java/util/IdentityHashMap#<init>(Ljava/util/Map;)V",
+    ),
+    (
+        "identityRefOfViewOfFilled",
+        "java/util/IdentityHashMap#<init>(Ljava/util/Map;)V",
+    ),
 ];
 
 /// A class omitted from the jar changes a collection, and a constructor reads it: the
@@ -277,7 +301,9 @@ fn a_constructor_counts_a_collection_an_omitted_class_changed() {
             "identityCopyOfFilled"
             | "identityRefOfFilled"
             | "identityPutAllOfFilled"
-            | "treeCopyOfFilled" => "0",
+            | "treeCopyOfFilled"
+            | "identityCopyOfViewOfFilled"
+            | "identityRefOfViewOfFilled" => "0",
             _ => java[name],
         };
         let mut host = fixture.jar.seed_host(StdHost::new());
