@@ -1250,7 +1250,10 @@ impl<H: Host> Runtime<'_, H> {
         // Counted: the order of a null among a priority queue's elements decides
         // which comparison fails, and so the message.
         if (called("java/util/concurrent/PriorityBlockingQueue", COLLECTION)
-            && (self.overrides_iterator(&args[0]) || self.holds_null(&args[0])))
+            && (self.overrides_iterator(&args[0])
+                // A single `null` compares nothing: its exception is exact.
+                || (self.holds_null(&args[0])
+                    && self.collection_elements(&args[0])?.len() > 1)))
             // An override may pass a null on to `super.put` or `super.putAll`,
             // which the host stores.
             || (through.is_some()
@@ -1276,19 +1279,10 @@ impl<H: Host> Runtime<'_, H> {
         {
             return self.count_and_continue(r);
         }
-        if called(ARRAY_QUEUE, QUEUE_COPY) {
-            if unordered || self.host_collection_kind(&args[2]).is_none() {
-                return self.count_and_continue(r);
-            }
-            // The checks passed: the elements, in the argument's order.
-            let copy = MethodRef {
-                descriptor: COLLECTION.to_owned(),
-                ..r.clone()
-            };
-            return self
-                .host
-                .invoke_instance(&copy, receiver, &args[2..])
-                .map(Some);
+        // The queue model builds it (`blocking_queue.rs`) and counts a source it
+        // does not hold. An order no run repeats is counted here.
+        if called(ARRAY_QUEUE, QUEUE_COPY) && unordered {
+            return self.count_and_continue(r);
         }
         Ok(None)
     }

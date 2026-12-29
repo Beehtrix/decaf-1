@@ -42,15 +42,13 @@ const COUNTED: &[(&str, &[&str])] = &[
     ),
     (
         "priorityNullElement",
-        &[
-            "java/util/concurrent/PriorityBlockingQueue#<init>(Ljava/util/Collection;)V",
-            "java/util/concurrent/PriorityBlockingQueue#size()I",
-        ],
+        &["java/util/concurrent/PriorityBlockingQueue#<init>(Ljava/util/Collection;)V"],
     ),
     (
         "otherIteratorCopy",
         &[
-            "java/lang/String#valueOf(Ljava/lang/Object;)Ljava/lang/String;",
+            "java/lang/Object#toString()Ljava/lang/String;",
+            "java/util/concurrent/LinkedBlockingQueue#<init>(Ljava/util/Collection;)V",
             "java/util/concurrent/LinkedBlockingQueue#<init>(Ljava/util/Collection;)V",
             "java/util/concurrent/LinkedBlockingQueue#<init>(Ljava/util/Collection;)V",
         ],
@@ -120,20 +118,6 @@ const COUNTED: &[(&str, &[&str])] = &[
             "java/lang/String#valueOf(Ljava/lang/Object;)Ljava/lang/String;",
             "java/util/LinkedHashSet#addAll(Ljava/util/Collection;)Z",
         ],
-    ),
-    (
-        "heapOrderedEach",
-        &[
-            "java/util/concurrent/PriorityBlockingQueue#forEach(Ljava/util/function/Consumer;)V",
-            "java/util/function/Consumer#accept(Ljava/lang/Object;)V",
-            "java/util/function/Consumer#accept(Ljava/lang/Object;)V",
-            "java/util/function/Consumer#accept(Ljava/lang/Object;)V",
-            "java/util/function/Consumer#accept(Ljava/lang/Object;)V",
-        ],
-    ),
-    (
-        "heapOrderedCopy",
-        &["java/util/concurrent/PriorityBlockingQueue#forEach(Ljava/util/function/Consumer;)V"],
     ),
 ];
 
