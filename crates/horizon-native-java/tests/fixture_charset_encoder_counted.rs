@@ -407,6 +407,16 @@ public class Probe {
   // "a\nb\n" for each: the model holds no line of an `Iterable`.
   public static Object write_lines_of_buffers() throws Exception { Path p = Paths.get("wl"); Files.write(p, java.util.List.of(cb("a"), cb("b"))); return Files.exists(p) ? Files.readString(p) : ""; }
   public static Object write_lines_of_strings() throws Exception { Path p = Paths.get("ws"); Files.write(p, java.util.List.of("a", "b"), StandardCharsets.UTF_8); return Files.exists(p) ? Files.readString(p) : ""; }
+  // The same resource opened twice: closing the first reader does not close the second.
+  public static Object resource_read_twice_through_charset_readers() throws Exception {
+    String text = "";
+    for (int i = 0; i < 2; i++) {
+      try (BufferedReader r = new BufferedReader(new InputStreamReader(res(), StandardCharsets.UTF_8))) {
+        text += r.readLine() + ";";
+      }
+    }
+    return text;
+  }
   // A counted constructor leaves the stream as it was: 255 either way.
   public static Object stream_after_a_counted_reader() throws Exception {
     InputStream in = Probe.class.getResourceAsStream("/binary.dat");
@@ -839,6 +849,13 @@ fn the_plain_decoder_reader_is_answered_and_a_counted_one_leaves_its_stream() {
         )))
     );
     assert!(counted.is_empty(), "{counted:?}");
+    assert_eq!(
+        run("resource_read_twice_through_charset_readers"),
+        (
+            Ok(Value::Ref(Some("answer = 42;answer = 42;".into()))),
+            Vec::new()
+        )
+    );
     let (answer, _) = run("stream_after_a_counted_reader");
     assert!(
         matches!(&answer, Ok(value) if format!("{value:?}").contains("255")),
@@ -854,7 +871,10 @@ fn a_super_call_is_guarded_like_the_jdk_method_it_runs() {
         "java/io/InputStreamReader#<init>(Ljava/io/InputStream;Ljava/nio/charset/CharsetDecoder;)V";
     let cases: &[(&str, &str)] = &[
         ("super_read_of_a_closed_file", READ),
-        ("super_read_of_an_overwritten_file", READ),
+        (
+            "super_read_of_an_overwritten_file",
+            "java/io/Reader#read()I",
+        ),
         ("super_close_of_a_stream_before", READER),
         ("super_close_of_a_stream_after", "java/io/Reader#read()I"),
         ("super_close_of_a_reader", BUFFERED),
@@ -862,10 +882,7 @@ fn a_super_call_is_guarded_like_the_jdk_method_it_runs() {
         ("super_constructor_of_a_second_reader", READER),
         ("super_constructor_after_a_read", READER),
         ("super_constructor_of_a_wrapper", READER),
-        (
-            "super_read_of_a_taken_stream",
-            "java/io/FileInputStream#read()I",
-        ),
+        ("super_read_of_a_taken_stream", "java/io/Reader#read()I"),
         (
             "super_append_of_a_buffer",
             "java/io/StringWriter#append(Ljava/lang/CharSequence;)Ljava/io/StringWriter;",
@@ -874,6 +891,7 @@ fn a_super_call_is_guarded_like_the_jdk_method_it_runs() {
             "write_lines_of_buffers",
             "java/nio/file/Files#write(Ljava/nio/file/Path;Ljava/lang/Iterable;[Ljava/nio/file/OpenOption;)Ljava/nio/file/Path;",
         ),
+        // This host was given no line separator to end the lines with.
         (
             "write_lines_of_strings",
             "java/nio/file/Files#write(Ljava/nio/file/Path;Ljava/lang/Iterable;Ljava/nio/charset/Charset;[Ljava/nio/file/OpenOption;)Ljava/nio/file/Path;",
