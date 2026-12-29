@@ -834,6 +834,13 @@ impl<H: crate::Host> crate::Runtime<'_, H> {
         };
         // `range`, `of` and `empty` are SIZED.
         let stream = self.new_stream(class, method, values);
+        // `of(int...)` reads its array as it traverses, like `Arrays.stream`.
+        if r.name == "of"
+            && r.descriptor.starts_with("([")
+            && let Some(array) = args.first()
+        {
+            self.mark_array_source(&stream, array, 0);
+        }
         self.mark_sized(&stream);
         Ok(Some(stream))
     }

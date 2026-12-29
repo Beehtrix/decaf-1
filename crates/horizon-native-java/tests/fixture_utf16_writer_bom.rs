@@ -54,6 +54,9 @@ const ANSWERED: &str = include_str!("fixtures/utf16_writer_bom/answered.txt");
 struct Runner {
     fixture: Fixture,
     host: StdHost,
+    /// The host as it was before any row, for [`Runner::fresh_after_counted`].
+    pristine: StdHost,
+    counted_before: bool,
 }
 
 impl Runner {
@@ -64,12 +67,29 @@ impl Runner {
     fn with_host(name: &str, host: StdHost) -> Self {
         let fixture = Fixture::build(name, &[("demo/Probe.java", PROBE)]);
         let host = fixture.jar.seed_host(host);
-        Self { fixture, host }
+        let pristine = host.clone();
+        Self {
+            fixture,
+            host,
+            pristine,
+            counted_before: false,
+        }
+    }
+
+    /// A new host when the row before counted a call. A counted call may write
+    /// every static array it can reach (#712), and `Probe` reads its key table
+    /// from such arrays, so a later row on the same host would be counted for
+    /// the earlier one's call.
+    fn fresh_after_counted(&mut self) {
+        if std::mem::take(&mut self.counted_before) {
+            self.host = self.pristine.clone();
+        }
     }
 
     /// Row `index`: the runtime's line and how many unknown host calls it counted. A row that
     /// uses the opaque result of a counted call ends in an error (`ERR ...`) and is counted.
     fn row(&mut self, index: usize) -> (String, usize) {
+        self.fresh_after_counted();
         let before = self.host.unknown_host_call_count();
         let result = self.fixture.jar.invoke_method_with_args(
             "demo/Probe",
@@ -84,7 +104,9 @@ impl Runner {
             Ok(other) => panic!("row {index} did not return a string: {other:?}"),
             Err(error) => format!("ERR {error}"),
         };
-        (line, self.host.unknown_host_call_count() - before)
+        let counted = self.host.unknown_host_call_count() - before;
+        self.counted_before = counted > 0;
+        (line, counted)
     }
 
     fn key_row(&mut self, key: &str) -> (String, usize) {
@@ -149,7 +171,8 @@ fn check_slice(slice: usize, slices: usize) {
 /// Not a check: `U1_DUMP=<file> cargo test -p horizon-native-java --test fixture_utf16_writer_bom
 /// dump_rows -- --ignored` writes `key|counted|line` for every row, which is how `answered.txt` is
 /// regenerated (the rows with no count whose line is the JDK's) and how a row is looked at;
-/// `U1_ONLY=<text>` runs only the rows whose key contains the text.
+/// `U1_ONLY=<text>` runs only the rows whose key contains the text. Rows share one runtime until
+/// one counts a call; the next row then gets a fresh host ([`Runner::fresh_after_counted`]).
 #[test]
 #[ignore = "writes the runtime's line and count for every row to $U1_DUMP"]
 fn dump_rows() {
@@ -158,14 +181,15 @@ fn dump_rows() {
     };
     let mut runner = Runner::new("utf16-writer-bom-dump");
     let mut out = String::new();
-    // `U1_ONLY=text` runs only the rows whose key contains it (rows share one runtime, so a row
-    // can depend on the ones before it: run the pair together).
+    // `U1_ONLY=text` runs only the rows whose key contains it (rows share one runtime up to a
+    // counted one, so a row can depend on the ones before it: run the pair together).
     let only = std::env::var("U1_ONLY").unwrap_or_default();
     for (index, oracle) in ORACLE.lines().enumerate() {
         let key = oracle.split_once('=').unwrap().0;
         if !key.contains(&only) {
             continue;
         }
+        runner.fresh_after_counted();
         let before = runner.host.unknown_host_calls();
         let (line, counted) = runner.row(index);
         let exact = counted == 0 && line == oracle;

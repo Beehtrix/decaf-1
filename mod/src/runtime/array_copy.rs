@@ -166,9 +166,15 @@ impl<H: Host> Runtime<'_, H> {
         {
             return Ok(Some(Value::Void));
         }
+        // The elements of a possibly changed source stay possibly changed in the
+        // destination (`tainted_arrays.rs`).
+        let changed = self.changed_range(src, src_pos, length);
+        if checked && changed.is_some() {
+            return self.host.unknown_operand_call(r).map(Some);
+        }
         let source = self.array_data(src)?;
         let mut slice: Vec<Value> = (src_pos..src_pos + length)
-            .filter_map(|index| source.load(index))
+            .filter_map(|index| source.copy_load(index))
             .collect();
         let mut misfit = None;
         if checked {
@@ -206,6 +212,7 @@ impl<H: Host> Runtime<'_, H> {
             target.store(dst_pos + offset, value);
         }
         let dst_key = dst_key.to_owned();
+        self.mark_copied_range(&dst_key, dst_pos, &changed);
         self.push_array_views(&dst_key);
         match error {
             Some(error) => Err(error),

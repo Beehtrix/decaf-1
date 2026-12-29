@@ -232,7 +232,7 @@ impl<H: Host> Runtime<'_, H> {
                 Some("Cannot read the array length".into()),
             ));
         }
-        let given = self.array(a)?.len();
+        let given = self.array_data(a)?.len();
         let r = if given >= size.max(0) as usize {
             a.clone()
         } else {
@@ -240,7 +240,7 @@ impl<H: Host> Runtime<'_, H> {
             let component = self.skeleton_array_component(a);
             self.new_reference_array(&component, vec![Value::Ref(None); length])
         };
-        let length = self.array(&r)?.len();
+        let length = self.array_data(&r)?.len();
         let it = self.iterator_of(Site::Virtual, ABSTRACT_COLLECTION, this)?;
         for i in 0..length {
             if !self.has_next(&it)? {
@@ -273,7 +273,7 @@ impl<H: Host> Runtime<'_, H> {
     /// `r` grown by `ArraysSupport.newLength(len, 1, len / 2 + 1)`, then trim.
     fn finish_to_array(&mut self, r: &Value, it: &Value) -> Result<Value, NativeError> {
         let mut r = r.clone();
-        let mut len = self.array(&r)?.len();
+        let mut len = self.array_data(&r)?.len();
         let mut i = len;
         while self.has_next(it)? {
             if i == len {

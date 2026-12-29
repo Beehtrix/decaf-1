@@ -271,6 +271,10 @@ impl<H: crate::runtime::Host> crate::runtime::Runtime<'_, H> {
     /// ([`StdHost::changed_array_views`]); one comparison while none was.
     pub(crate) fn pull_array_views(&mut self) {
         for (array, offset, values) in self.host.changed_array_views() {
+            if self.pull_into_tainted_array(&array, offset, &values) {
+                self.push_array_views(&array);
+                continue;
+            }
             // A view is only ever of a reference array (`Arrays.asList(T...)`).
             if let Some(slots) = self.array_data_mut(&array).and_then(ArrayData::refs_mut)
                 && let Some(part) = slots.get_mut(offset..offset + values.len())
@@ -356,8 +360,12 @@ impl<H: crate::runtime::Host> crate::runtime::Runtime<'_, H> {
         let elements = |this: &Self| -> Vec<Value> {
             this.arrays
                 .get(&key)
-                .and_then(|array| array.references().get(offset..offset + length))
-                .map(<[Value]>::to_vec)
+                .and_then(|array| {
+                    array
+                        .values()
+                        .get(offset..offset + length)
+                        .map(<[Value]>::to_vec)
+                })
                 .unwrap_or_default()
         };
         // `a[i]` on a view (`ArrayIndexOutOfBoundsException`), `Objects.checkIndex`
@@ -397,10 +405,7 @@ impl<H: crate::runtime::Host> crate::runtime::Runtime<'_, H> {
         let answer = match (r.name.as_str(), r.descriptor.as_str(), args) {
             ("get", "(I)Ljava/lang/Object;", [index]) => {
                 let at = slot(int(index)?)?;
-                self.arrays
-                    .get(&key)
-                    .and_then(|array| array.references().get(at))
-                    .cloned()
+                self.arrays.get(&key).and_then(|array| array.load(at))
             }
             // `E old = a[index]; a[index] = element;`: the bounds, then the
             // array's store check (`aastore`'s).
@@ -408,10 +413,11 @@ impl<H: crate::runtime::Host> crate::runtime::Runtime<'_, H> {
                 let at = slot(int(index)?)?;
                 let array = crate::runtime::host_array::handle(key.clone());
                 self.check_array_store(&array, value)?;
-                let old = self
-                    .array_data_mut(&key)
-                    .and_then(|array| array.refs_mut()?.get_mut(at))
-                    .map(|element| std::mem::replace(element, value.clone()));
+                // One element's store: the others keep what they are, unknown or not.
+                let old = self.array_data_mut(&key).and_then(|array| {
+                    let old = array.load(at)?;
+                    array.store(at, value.clone()).then_some(old)
+                });
                 self.push_array_views(&key);
                 old
             }
@@ -425,8 +431,7 @@ impl<H: crate::runtime::Host> crate::runtime::Runtime<'_, H> {
                     let element = self
                         .arrays
                         .get(&key)
-                        .and_then(|array| array.references().get(offset + index))
-                        .cloned()
+                        .and_then(|array| array.load(offset + index))
                         .unwrap_or(Value::Ref(None));
                     self.run_functional(
                         crate::runtime::collection_callback::ACCEPT_OBJECT,
