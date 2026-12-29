@@ -1539,17 +1539,17 @@ impl<H: Host> Runtime<'_, H> {
         ) {
             // The order of a walk depends on the bins the JDK starts with.
             let size = self.map_source_size(source)?;
-            // Only an override of `size()` claims more, and Java runs out of memory.
-            if size > 1 << 24 {
-                return self.count_and_continue(r);
-            }
             let capacity = match owner {
-                // `Math.max(2 * size, 11)`.
-                "java/util/Hashtable" => (size * 2).max(11),
+                // `Math.max(2 * size, 11)`, which wraps.
+                "java/util/Hashtable" => size.wrapping_mul(2).max(11),
                 // `Math.max(ceil(size / 0.75), 16)`.
-                "java/util/WeakHashMap" => ((size.max(0) * 4 + 2) / 3).max(16),
+                "java/util/WeakHashMap" => ((size.clamp(0, 1 << 28) * 4 + 2) / 3).max(16),
                 _ => size.max(0),
             };
+            // Java runs out of memory on tables not far above this one.
+            if capacity > 1 << 25 {
+                return self.count_and_continue(r);
+            }
             self.call_constructor(owner, "(I)V", receiver, &[Value::Int(capacity)])?;
         } else {
             self.call_constructor(owner, "()V", receiver, &[])?;

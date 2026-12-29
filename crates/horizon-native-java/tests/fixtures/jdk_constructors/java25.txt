@@ -17,6 +17,9 @@ treeSetAdd=add:x add:y -> [x, y]
 treeMapPut=put:k -> {k=v!}
 hashtablePut=put:k -> {k=v}
 hashtableBoth=putAll put:k -> {k=v}
+hashtablePutSaidSmallest=size put:a put:b put:c put:d put:e put:f -> {b=v, a=v, f=v, e=v, d=v, c=v}
+hashtablePutSaidLargest=size put:a put:b put:c put:d put:e put:f -> {b=v, a=v, f=v, e=v, d=v, c=v}
+hashtablePutSaidQuarter=size put:a put:b put:c put:d put:e put:f -> {b=v, a=v, f=v, e=v, d=v, c=v}
 weakPutTwelve=put:k985 put:k588 put:k847 put:k313 put:k254 put:k904 put:k434 put:k606 put:k978 put:k748 put:k569 put:k473 -> {k313=v, k606=v, k847=v, k985=v, k569=v, k978=v, k748=v, k254=v, k434=v, k904=v, k473=v, k588=v}
 concurrentSuperTwelve=putAll -> {k606=v, k847=v, k748=v, k904=v, k473=v, k254=v, k985=v, k588=v, k313=v, k434=v, k569=v, k978=v}
 hashtablePutTwelve=put:k985 put:k588 put:k847 put:k313 put:k254 put:k904 put:k434 put:k606 put:k978 put:k748 put:k569 put:k473 -> {k978=v, k254=v, k904=v, k313=v, k606=v, k473=v, k569=v, k434=v, k985=v, k588=v, k748=v, k847=v}

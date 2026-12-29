@@ -764,6 +764,18 @@ public class Probe {
         return row(() -> new PutTable(keys(TWELVE)));
     }
 
+    public static String hashtablePutSaidSmallest() {
+        return row(() -> new PutTable(new Sized(Integer.MIN_VALUE)));
+    }
+
+    public static String hashtablePutSaidLargest() {
+        return row(() -> new PutTable(new Sized(Integer.MAX_VALUE)));
+    }
+
+    public static String hashtablePutSaidQuarter() {
+        return row(() -> new PutTable(new Sized(1 << 30)));
+    }
+
     public static String hashtableBoth() {
         return row(() -> new PutBoth(one()));
     }
