@@ -724,13 +724,17 @@ const SUPERTYPE_ROWS: &[Row] = &[
         Some(REFUSED),
         &[("java/lang/Error#toString()Ljava/lang/String;", 1)],
     ),
+    // `RuntimeException(cause)` takes its message from `cause.toString()`.
     (
         "proxyAgainWrapped",
         Some(REFUSED),
-        &[(
-            "java/lang/RuntimeException#getMessage()Ljava/lang/String;",
-            1,
-        )],
+        &[
+            (
+                "java/lang/NoClassDefFoundError#toString()Ljava/lang/String;",
+                1,
+            ),
+            ("java/lang/Object#toString()Ljava/lang/String;", 1),
+        ],
     ),
     (
         "proxyAgainConcat",

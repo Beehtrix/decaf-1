@@ -626,7 +626,7 @@ impl<H: Host> Runtime<'_, H> {
     /// that would show an unknown order, and answer the members that look a
     /// key up. `args[0]` may be replaced by the stored key it `equals`
     /// (`compute*`/`merge`), for the rest of the dispatch to find.
-    fn refresh_set_from_map(&mut self, value: &Value) -> Result<(), NativeError> {
+    pub(crate) fn refresh_set_from_map(&mut self, value: &Value) -> Result<(), NativeError> {
         if self.host.is_set_from_map(value)
             && let Some(map) = self.host.set_from_map_source(value)
         {
@@ -634,6 +634,37 @@ impl<H: Host> Runtime<'_, H> {
             self.laid_out_unknown(&map)?;
         }
         Ok(())
+    }
+
+    /// Brings each hash collection among `args` into its iteration order, and
+    /// tells whether one of them has an order no run repeats.
+    pub(crate) fn order_arguments(&mut self, args: &[Value]) -> Result<bool, NativeError> {
+        let mut tainted_argument = false;
+        for arg in args {
+            // A `Set.of`/`Map.of` of two or more iterates in a random order.
+            if self.random_order(arg) {
+                tainted_argument = true;
+                continue;
+            }
+            let arg = &self.root_map_of_view(arg.clone()).0;
+            if self.hash_table_kind(arg).is_none() {
+                tainted_argument |= self.laid_out_unknown(arg)? == Some(true);
+                continue;
+            }
+            self.resync_hash_table(arg)?;
+            if let Some(marker) = expect_ref(arg)
+                && let Some(table) = self.host.take_hash_table(marker)
+            {
+                let order_unknown = table.order_unknown();
+                if order_unknown {
+                    self.host
+                        .mark_nondeterministic("java-random-hash-collection-order");
+                }
+                tainted_argument |= order_unknown;
+                self.host.store_hash_table(marker, table);
+            }
+        }
+        Ok(tainted_argument)
     }
 
     pub(crate) fn invoke_hash_collection(
@@ -679,31 +710,7 @@ impl<H: Host> Runtime<'_, H> {
         // when that order is unknown (its order reaches the callee), unless
         // the receiver is a hash collection taking it in (`putAll`/`addAll`/
         // a copy constructor, which then inherits the unknown order).
-        let mut tainted_argument = false;
-        for arg in args.iter() {
-            // A `Set.of`/`Map.of` of two or more iterates in a random order.
-            if self.random_order(arg) {
-                tainted_argument = true;
-                continue;
-            }
-            let arg = &self.root_map_of_view(arg.clone()).0;
-            if self.hash_table_kind(arg).is_none() {
-                tainted_argument |= self.laid_out_unknown(arg)? == Some(true);
-                continue;
-            }
-            self.resync_hash_table(arg)?;
-            if let Some(marker) = expect_ref(arg)
-                && let Some(table) = self.host.take_hash_table(marker)
-            {
-                let order_unknown = table.order_unknown();
-                if order_unknown {
-                    self.host
-                        .mark_nondeterministic("java-random-hash-collection-order");
-                }
-                tainted_argument |= order_unknown;
-                self.host.store_hash_table(marker, table);
-            }
-        }
+        let tainted_argument = self.order_arguments(args)?;
         let Some(kind) = receiver_kind else {
             if tainted_argument && self.shows_argument_order(r) {
                 return self.count_and_continue(r);

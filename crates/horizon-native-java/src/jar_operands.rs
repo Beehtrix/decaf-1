@@ -305,13 +305,33 @@ const CALLBACKS: &[(&str, &[&str])] = &[
     ("removeAll", &["iterator", "remove", "contains", "size"]),
     ("retainAll", &["iterator", "remove", "contains"]),
     ("toArray", &["iterator", "size"]),
-    ("forEach", &["iterator"]),
+    // `LinkedList.iterator()` is `listIterator()`.
+    ("forEach", &["iterator", "listIterator"]),
     ("put", &["removeEldestEntry"]),
     ("putAll", &["removeEldestEntry"]),
     ("putIfAbsent", &["removeEldestEntry"]),
     ("merge", &["removeEldestEntry"]),
     ("compute", &["removeEldestEntry"]),
     ("computeIfAbsent", &["removeEldestEntry"]),
+];
+
+/// The concrete JDK collections that declare their own `forEach` over their
+/// storage, so a subclass's `iterator()` does not change it. Every other one
+/// inherits `Iterable.forEach` (read on JDK 25 with `Class.getMethod`).
+const OWN_FOR_EACH: &[&str] = &[
+    "java/util/ArrayList",
+    "java/util/Vector",
+    "java/util/Stack",
+    "java/util/ArrayDeque",
+    "java/util/PriorityQueue",
+    "java/util/concurrent/ArrayBlockingQueue",
+    "java/util/concurrent/ConcurrentLinkedDeque",
+    "java/util/concurrent/ConcurrentLinkedQueue",
+    "java/util/concurrent/CopyOnWriteArrayList",
+    "java/util/concurrent/CopyOnWriteArraySet",
+    "java/util/concurrent/LinkedBlockingDeque",
+    "java/util/concurrent/LinkedBlockingQueue",
+    "java/util/concurrent/PriorityBlockingQueue",
 ];
 
 /// The methods a model reads a collection argument through: a jar subclass
@@ -515,6 +535,12 @@ impl<H: Host> Runtime<'_, H> {
         // from an override runs the JDK body as well, so `invokespecial`
         // counts too.
         if matches!(opcode, 0xb6 | 0xb7 | 0xb9)
+            && let Some(receiver) = receiver
+            && let Some(done) = self.put_all_through_put(r, receiver, args)?
+        {
+            return Ok(Some(done));
+        }
+        if matches!(opcode, 0xb6 | 0xb7 | 0xb9)
             && !r.name.starts_with('<')
             && let Some(receiver) = receiver
             && let Some(counted) = self.concrete_subclass_callback(r, receiver)
@@ -670,7 +696,7 @@ impl<H: Host> Runtime<'_, H> {
     /// A jar object whose class extends a concrete JDK collection or map
     /// (`extends ArrayList`, `extends LinkedHashMap`): that JDK class, and the
     /// names of the methods the jar chain declares (its overrides).
-    fn concrete_subclass_hooks(&self, value: &Value) -> Option<(String, Vec<String>)> {
+    pub(crate) fn concrete_subclass_hooks(&self, value: &Value) -> Option<(String, Vec<String>)> {
         let class = crate::jar_object::object_class(value)?;
         if self.host.models_class(class) || jvm_dispatch::library_modelled(class) {
             return None;
@@ -696,6 +722,40 @@ impl<H: Host> Runtime<'_, H> {
         None
     }
 
+    /// `putAll` on a jar subclass that overrides `put`, of a JDK map whose
+    /// `putAll` is a loop of `put` calls: that loop. `TreeMap`'s is not always
+    /// one ([`Self::concrete_subclass_callback`]).
+    fn put_all_through_put(
+        &mut self,
+        r: &MethodRef,
+        receiver: &Value,
+        args: &[Value],
+    ) -> Result<Option<Value>, NativeError> {
+        let [source] = args else {
+            return Ok(None);
+        };
+        if r.name != "putAll"
+            || r.descriptor != "(Ljava/util/Map;)V"
+            || self.host_collection_kind(source).is_none()
+        {
+            return Ok(None);
+        }
+        match self.concrete_subclass_hooks(receiver) {
+            Some((base, hooks))
+                if matches!(
+                    base.as_str(),
+                    "java/util/Hashtable"
+                        | "java/util/IdentityHashMap"
+                        | "java/util/WeakHashMap"
+                        | "java/util/concurrent/ConcurrentSkipListMap"
+                ) && hooks.iter().any(|hook| hook == "put") =>
+            {
+                self.put_all_each(&base, receiver, source).map(Some)
+            }
+            _ => Ok(None),
+        }
+    }
+
     /// `r` on a jar subclass of a concrete JDK collection, when the JDK body
     /// of `r` calls back into a method the jar overrides ([`CALLBACKS`]): the
     /// call to count, named by the JDK class. The host answers from its row,
@@ -707,6 +767,9 @@ impl<H: Host> Runtime<'_, H> {
         receiver: &Value,
     ) -> Option<MethodRef> {
         let (base, hooks) = self.concrete_subclass_hooks(receiver)?;
+        if r.name == "forEach" && OWN_FOR_EACH.contains(&base.as_str()) {
+            return None;
+        }
         let calls = CALLBACKS
             .iter()
             .find(|(member, _)| *member == r.name)

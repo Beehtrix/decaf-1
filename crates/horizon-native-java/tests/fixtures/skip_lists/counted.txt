@@ -39,7 +39,6 @@ Members.spliterator
 Members.splitOrder
 Members.forEachPlain
 Members.subclass
-Members.subclassMap
 Members.joinIter
 Views.mCloneIndependent
 Views.mDescendingKeySets

@@ -253,8 +253,14 @@ const CASES: &[(&str, Outcome)] = &[
         Exact(r#"/horizon/config|config|/horizon|-400671308|/horizon/config/x.json|true"#),
     ),
     ("xFileList", Counted),
-    ("xFileNullChild", Counted),
-    ("xFileNullParent", Counted),
+    (
+        "xFileNullChild",
+        Exact(r#"EXC java.lang.NullPointerException:null"#),
+    ),
+    (
+        "xFileNullParent",
+        Exact(r#"EXC java.lang.NullPointerException:null"#),
+    ),
     ("xFileStrParentNonNorm", Exact(r#"a/b|/|/"#)),
     ("xSwitchFml", Exact(r#"F"#)),
     ("xSwitchKind", Exact(r#"KENTRY_DELETE"#)),

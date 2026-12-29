@@ -215,6 +215,7 @@ mod jdk_call;
 mod jdk_character;
 mod jdk_character_table;
 mod jdk_closure;
+mod jdk_constructors;
 mod jdk_float_text;
 mod jdk_interface_methods;
 mod jdk_locale_thread;
@@ -4067,6 +4068,11 @@ pub trait Host {
     /// Record the cause of a host-created wrapper throwable. The default host
     /// has no throwable table, so it keeps the older message-only behavior.
     fn record_throwable_cause(&mut self, _marker: &str, _cause: Value) {}
+
+    /// The cause recorded for this throwable, if one was.
+    fn recorded_throwable_cause(&self, _marker: &str) -> Option<Value> {
+        None
+    }
 
     /// A wrapper throwable whose cause is known before its marker is created.
     fn record_wrapped_cause(&mut self, _class: &str, _message: Option<&str>, _cause: Value) {}
@@ -11450,6 +11456,10 @@ impl Host for StdHost {
         self.throwable_causes.insert(marker.to_owned(), Some(cause));
     }
 
+    fn recorded_throwable_cause(&self, marker: &str) -> Option<Value> {
+        self.throwable_causes.get(marker).cloned().flatten()
+    }
+
     fn record_wrapped_cause(&mut self, class: &str, message: Option<&str>, cause: Value) {
         self.throwable_causes.insert(
             wrapped_cause_key(class, &message.map(str::to_owned)),
@@ -14253,6 +14263,10 @@ impl Host for StdHost {
                 }
                 ("toString", "()Ljava/lang/String;") => {
                     let class = jar_object::marker_class_or_text(&marker);
+                    // Its own `toString` names the position before the message.
+                    if class == "org/xml/sax/SAXParseException" {
+                        return self.unknown_host_call(r);
+                    }
                     // `getClass().getName()`: the binary name, package included.
                     let class = class.replace('/', ".");
                     let Some(Some(message)) = self.throwable_messages.get(&marker) else {
@@ -14924,7 +14938,7 @@ impl Host for StdHost {
                 // or interface the call names. `addLast` and `offerFirst` match
                 // no arm below (those name descriptors the JDK's methods do not
                 // have), so a null is the only element they answer; any other
-                // stays counted.
+                // stays counted, but for `ArrayDeque.addLast`.
                 (owner, "add" | "offer" | "offerFirst" | "offerLast", "(Ljava/lang/Object;)Z")
                 | (owner, "push" | "addFirst" | "addLast", "(Ljava/lang/Object;)V")
                     if is_list_like_owner(owner)
@@ -14932,6 +14946,19 @@ impl Host for StdHost {
                         && queue_insert_rejects_null(owner, marker) =>
                 {
                     return Err(null_element_rejected());
+                }
+                (owner, "addLast", "(Ljava/lang/Object;)V")
+                    if owner == "java/util/ArrayDeque"
+                        || (owner == "java/util/Deque"
+                            && jar_object::marker_class_or_text(marker)
+                                == "java/util/ArrayDeque") =>
+                {
+                    let value = Self::argument(r, args, 0)?.clone();
+                    self.mutable_collections
+                        .entry(marker.to_owned())
+                        .or_default()
+                        .push(value);
+                    return Ok(Value::Void);
                 }
                 (owner, "offer" | "offerLast" | "addLast", "(Ljava/lang/Object;)Z")
                     if is_queue_owner(owner) =>
@@ -20085,6 +20112,7 @@ fn jdk_exception_superclass(owner: &str) -> Option<&'static str> {
         | "java/nio/file/DirectoryNotEmptyException" => "java/nio/file/FileSystemException",
         "java/nio/file/ClosedWatchServiceException" => "java/lang/IllegalStateException",
         "java/io/FileNotFoundException"
+        | "java/io/UnsupportedEncodingException"
         | "java/nio/file/NoSuchFileException"
         | "java/nio/file/FileSystemException" => "java/io/IOException",
         "java/util/concurrent/ExecutionException" => "java/lang/Exception",
@@ -21844,6 +21872,8 @@ impl<H: Host> Runtime<'_, H> {
                     .record_throwable_suppressed(&marker, value.clone());
                 Ok(Some(Value::Void))
             }
+            // The trace it records is `getStackTrace`'s, which is counted.
+            ("fillInStackTrace", "()Ljava/lang/Throwable;") => Ok(Some(receiver.clone())),
             _ => Ok(None),
         }
     }
@@ -32433,6 +32463,17 @@ impl<H: Host> Runtime<'_, H> {
                 let builder =
                     self.invoke_string_builder(&callback.target, Some(&object), &values)?;
                 if builder.is_none()
+                    && callback.target.owner.starts_with("java/")
+                    && callback.target.owner != "java/lang/String"
+                {
+                    // The models of `new` + `invokespecial <init>`.
+                    self.call_constructor(
+                        &callback.target.owner,
+                        &callback.target.descriptor,
+                        &object,
+                        &values,
+                    )?;
+                } else if builder.is_none()
                     && string_constructors::count(self, &callback.target)?.is_none()
                 {
                     let token =
@@ -32440,18 +32481,10 @@ impl<H: Host> Runtime<'_, H> {
                     if let Some(answer) = token.as_ref().and_then(|token| token.answer.clone()) {
                         return Ok(Some(answer));
                     }
-                    // `Hashtable::new` over a map hashes its keys as `new`
-                    // does.
-                    let copied = matches!(
-                        callback.target.owner.as_str(),
-                        "java/util/concurrent/ConcurrentHashMap"
-                            | "java/util/concurrent/CopyOnWriteArraySet"
-                            | "java/util/Hashtable"
-                            | "java/util/WeakHashMap"
-                    ) && self
-                        .invoke_hash_collection(&callback.target, 0xb7, Some(&object), &mut values)?
-                        .is_some();
-                    if !copied {
+                    if self
+                        .construct_jdk(&callback.target, &object, &values)?
+                        .is_none()
+                    {
                         self.host
                             .invoke_instance(&callback.target, &object, &values)?;
                     }
@@ -36225,13 +36258,7 @@ impl<H: Host> Runtime<'_, H> {
         if let Some(canonical) = jdk_model::canonical_charset(name) {
             return Ok(Some(canonical));
         }
-        // `Charset.checkName`: ASCII letters and digits anywhere, and `-`,
-        // `+`, `:`, `_` and `.` after the first char; never empty.
-        let legal = !name.is_empty()
-            && name.chars().enumerate().all(|(i, c)| {
-                c.is_ascii_alphanumeric() || (i > 0 && matches!(c, '-' | '+' | ':' | '_' | '.'))
-            });
-        if legal {
+        if jdk_constructors::legal_charset_name(name) {
             return Ok(None);
         }
         Err(NativeError::UncaughtException {
@@ -44620,6 +44647,16 @@ impl<H: Host> Runtime<'_, H> {
                     ));
                 }
             });
+        }
+        if dispatched.is_none()
+            && op == 0xb7
+            && r.name == "<init>"
+            && let Some(receiver) = receiver.as_ref()
+            && let Some(value) = invoke_or_catch!(at, self.construct_jdk(&r, receiver, &args))
+        {
+            // What a JDK constructor checks and calls before the object is
+            // ready (`jdk_constructors.rs`).
+            dispatched = Some(value);
         }
         if dispatched.is_none()
             && let Some(receiver) = receiver.as_ref()

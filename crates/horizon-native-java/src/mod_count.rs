@@ -821,6 +821,11 @@ impl<H: Host> Runtime<'_, H> {
                 r.descriptor.as_str(),
                 "()V" | "(I)V" | "(Ljava/util/Collection;)V"
             )
+            // Filled by the JDK's body instead (`jdk_constructors.rs`).
+            && !(r.descriptor.starts_with("(L")
+                && receiver
+                    .zip(args.first())
+                    .is_some_and(|(deque, source)| self.fills_through_add_last(deque, source)))
         {
             let Some(marker) = receiver.and_then(expect_ref).cloned() else {
                 return Ok(None);
