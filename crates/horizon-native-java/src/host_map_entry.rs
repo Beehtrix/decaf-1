@@ -1038,6 +1038,15 @@ impl StdHost {
                 };
                 *slot = value.clone();
                 self.forget_entry_view_layout(&map);
+                // The `put` may resize the table under the iterator that gave this entry.
+                let marker = crate::collection_item_marker(&state.key);
+                if let Some(table) = self.hash_tables.get_mut(&map)
+                    && table.nodes_walked(None, Some(&marker)) + table.unplaced.len()
+                        >= crate::hash_table::TREEIFY_THRESHOLD
+                {
+                    table.treeified = true;
+                    let _ = self.unknown_host_call(r)?;
+                }
                 let states = &mut self.map_entries.states;
                 let own = states.get_mut(handle.key()).expect("found above");
                 Ok(std::mem::replace(&mut own.value, value))

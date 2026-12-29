@@ -41,6 +41,12 @@
 //! marker), and its stored hash is the one it was inserted with, so a key
 //! whose hash changed after it was put (a chat component appended to) is not
 //! in its new bin, as in the JDK.
+//!
+//! `ConcurrentHashMap` (and `Properties`, which holds one), `Hashtable` and
+//! `WeakHashMap` keep a table of their own shape, which [`Layout`] tells
+//! apart: how a hash picks its bin, where in the bin a new node goes, when
+//! and how the table grows, and which way it is walked. Their rules come from
+//! runs of JDK 25 (`tests/fixtures/map_order`), not from its source.
 
 use std::collections::{BTreeMap, HashMap};
 
@@ -51,7 +57,7 @@ const DEFAULT_CAPACITY: usize = 16;
 /// `HashMap.MAXIMUM_CAPACITY`.
 const MAXIMUM_CAPACITY: usize = 1 << 30;
 /// `HashMap.TREEIFY_THRESHOLD`.
-const TREEIFY_THRESHOLD: usize = 8;
+pub(crate) const TREEIFY_THRESHOLD: usize = 8;
 /// `HashMap.MIN_TREEIFY_CAPACITY`.
 const MIN_TREEIFY_CAPACITY: usize = 64;
 
@@ -75,12 +81,33 @@ pub(crate) fn capacity_for(mappings: usize) -> i64 {
     (mappings as f64 / f64::from(0.75_f32)).ceil() as i64
 }
 
+/// The bins of a table too large to make.
+const BINS_OF_UNKNOWN_ORDER: usize = 1 << 16;
+
+/// Whose table it is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Layout {
+    HashMap,
+    /// `ConcurrentHashMap`: a new node goes to its bin's tail. A table at
+    /// three quarters of its size doubles, and a doubled bin keeps the order
+    /// of its last run of nodes that stay together and reverses the others.
+    Concurrent,
+    /// `Hashtable`: a bin is the hash modulo a size that is no power of two, a
+    /// new node goes to its bin's head, and the bins are walked backwards.
+    Hashtable,
+    /// `WeakHashMap`: as `Hashtable`, over a power of two and a hash spread
+    /// its own way. Growing moves every node to its new bin's head, and a
+    /// table found nearly empty then moves them all back.
+    Weak,
+}
+
 /// A `HashMap.Node`: the key, its item marker (how the host's list names
 /// it), and the spread hash it was inserted with.
 #[derive(Clone, Debug, PartialEq)]
 struct Node {
     marker: String,
     key: Value,
+    /// Spread as its [`Layout`] spreads it.
     hash: i32,
 }
 
@@ -114,7 +141,8 @@ pub struct HashTable {
     /// The rule of a collection that is no `HashMap`, whose keys this table
     /// only indexes (`value_keys.rs`): its list keeps its own order.
     pub(crate) foreign: Option<crate::value_keys::KeyRule>,
-    /// Every node by marker, with its spread hash (`None`: unplaced), so
+    layout: Layout,
+    /// Every node by marker, with its key's `hashCode()` (`None`: unplaced), so
     /// `contains`/`stored_hash`/`remove`/`refresh` reach a node in its bin
     /// without walking the table (#203).
     index: HashMap<String, Option<i32>>,
@@ -162,11 +190,105 @@ impl HashTable {
             linked_order: Vec::new(),
             tainted: false,
             foreign: None,
+            layout: Layout::HashMap,
             index: HashMap::new(),
             synced: None,
             version: 0,
             positions: None,
         }
+    }
+
+    /// The table of a new map of another class, made with these arguments
+    /// (`None`: without a capacity). `threshold` holds the size of the table
+    /// to come until the first insertion makes it.
+    pub(crate) fn laid_out(layout: Layout, capacity: Option<i32>, load_factor: f32) -> Self {
+        let size = match (layout, capacity) {
+            (Layout::HashMap, capacity) => return Self::new(capacity, load_factor),
+            (Layout::Concurrent | Layout::Weak, None) => DEFAULT_CAPACITY as i64,
+            (Layout::Concurrent, Some(cap)) => {
+                // Java sizes for at least one writer (`concurrencyLevel`).
+                let cap = cap.max(1) as f32;
+                table_size_for((1.0 + f64::from(cap / load_factor)) as i64).into()
+            }
+            (Layout::Hashtable, None) => 11,
+            (Layout::Hashtable, Some(cap)) => i64::from(cap.max(1)),
+            (Layout::Weak, Some(cap)) => table_size_for(cap.into()).into(),
+        };
+        let mut table = Self::new(None, load_factor);
+        table.layout = layout;
+        table.threshold = size;
+        table
+    }
+
+    /// The table a copy constructor starts with, for `mappings` entries.
+    pub(crate) fn for_copy(layout: Layout, mappings: usize) -> Self {
+        let mappings = i32::try_from(mappings).unwrap_or(i32::MAX);
+        let capacity = match layout {
+            Layout::HashMap => return Self::new(None, 0.75),
+            Layout::Concurrent => mappings,
+            Layout::Hashtable => mappings.saturating_mul(2).max(11),
+            Layout::Weak => capacity_for(mappings as usize).clamp(16, i64::from(i32::MAX)) as i32,
+        };
+        Self::laid_out(layout, Some(capacity), 0.75)
+    }
+
+    /// `hash(key)` for a key whose `hashCode()` is `hash`.
+    fn spread(&self, hash: i32) -> i32 {
+        match self.layout {
+            Layout::HashMap => spread(hash),
+            Layout::Concurrent => spread(hash) & i32::MAX,
+            Layout::Hashtable => hash,
+            Layout::Weak => {
+                let hash = hash as u32;
+                let hash = hash ^ (hash >> 20) ^ (hash >> 12);
+                (hash ^ (hash >> 7) ^ (hash >> 4)) as i32
+            }
+        }
+    }
+
+    /// The bin of a spread hash in a table of `size` bins.
+    fn bin_in(&self, spread: i32, size: usize) -> usize {
+        match self.layout {
+            Layout::Hashtable => (spread & i32::MAX) as usize % size,
+            _ => spread as u32 as usize & (size - 1),
+        }
+    }
+
+    fn bin_of(&self, hash: i32) -> usize {
+        self.bin_in(self.spread(hash), self.bins.len())
+    }
+
+    /// Whether the bins are walked from the last to the first.
+    fn backwards(&self) -> bool {
+        matches!(self.layout, Layout::Hashtable | Layout::Weak)
+    }
+
+    /// The nodes in the bins, as an iterator meets them.
+    fn nodes(&self) -> impl Iterator<Item = &Node> {
+        let (forwards, backwards) = if self.backwards() {
+            (&[][..], &self.bins[..])
+        } else {
+            (&self.bins[..], &[][..])
+        };
+        forwards.iter().chain(backwards.iter().rev()).flatten()
+    }
+
+    /// The positions in iteration order of the nodes from the first bin to the
+    /// last, as `Hashtable.forEach` and `WeakHashMap.forEach` meet them.
+    pub(crate) fn forwards(&self) -> Vec<usize> {
+        let mut start = if self.backwards() { self.len() } else { 0 };
+        self.bins
+            .iter()
+            .flat_map(|bin| {
+                if self.backwards() {
+                    start -= bin.len();
+                    start..start + bin.len()
+                } else {
+                    start += bin.len();
+                    start - bin.len()..start
+                }
+            })
+            .collect()
     }
 
     /// Whether the host's list is kept in this table's iteration order
@@ -183,12 +305,16 @@ impl HashTable {
         if self.linked {
             return self.linked_order.iter().position(|item| item == marker);
         }
-        let spread = (*self.index.get(marker)?)?;
-        let bin = spread as u32 as usize & (self.bins.len() - 1);
+        let bin = self.bin_of((*self.index.get(marker)?)?);
         let within = self.bins[bin]
             .iter()
             .position(|node| node.marker == marker)?;
-        Some(self.bins[..bin].iter().map(Vec::len).sum::<usize>() + within)
+        let before = if self.backwards() {
+            &self.bins[bin + 1..]
+        } else {
+            &self.bins[..bin]
+        };
+        Some(before.iter().map(Vec::len).sum::<usize>() + within)
     }
 
     /// Whether the table's iteration order is unknown. One entry (or none)
@@ -231,29 +357,27 @@ impl HashTable {
     }
 
     /// The keys a lookup with `hash` compares, in bin order: the bin's nodes
-    /// whose stored hash equals `spread(hash)`, as they were put.
+    /// whose stored hash equals that of `hash`, in the bin's order.
     pub(crate) fn candidates(&self, hash: i32) -> Vec<Value> {
         if self.bins.is_empty() {
             return Vec::new();
         }
-        let spread = spread(hash);
-        let bin = spread as u32 as usize & (self.bins.len() - 1);
-        self.bins[bin]
+        let spread = self.spread(hash);
+        self.bins[self.bin_of(hash)]
             .iter()
             .filter(|node| node.hash == spread)
             .map(|node| node.key.clone())
             .collect()
     }
 
-    /// The stored (spread) hash of the node `marker`, when it is in a bin.
+    /// The `hashCode()` the node `marker` was put with, when it is in a bin.
     pub(crate) fn stored_hash(&self, marker: &str) -> Option<i32> {
         *self.index.get(marker)?
     }
 
     /// The node `marker` in its bin, through the index.
     fn node_mut(&mut self, marker: &str) -> Option<&mut Node> {
-        let spread = (*self.index.get(marker)?)?;
-        let bin = spread as u32 as usize & (self.bins.len() - 1);
+        let bin = self.bin_of((*self.index.get(marker)?)?);
         self.bins[bin].iter_mut().find(|node| node.marker == marker)
     }
 
@@ -262,9 +386,7 @@ impl HashTable {
         if self.linked {
             return self.linked_order.clone();
         }
-        self.bins
-            .iter()
-            .flatten()
+        self.nodes()
             .map(|node| node.marker.clone())
             .chain(self.unplaced.keys().cloned())
             .collect()
@@ -287,9 +409,7 @@ impl HashTable {
                 })
                 .collect();
         }
-        self.bins
-            .iter()
-            .flatten()
+        self.nodes()
             .map(|node| node.key.clone())
             .chain(self.unplaced.values().cloned())
             .collect()
@@ -312,6 +432,9 @@ impl HashTable {
     /// place a large requested table is refused: Java would allocate the
     /// backing array here, not in `HashMap.<init>`.
     fn resize(&mut self) -> Result<(), NativeError> {
+        if self.layout != Layout::HashMap {
+            return self.grow();
+        }
         self.version += 1;
         self.synced = None;
         let old_cap = self.bins.len();
@@ -357,12 +480,229 @@ impl HashTable {
         Ok(())
     }
 
-    /// `treeifyBin`: a table below 64 bins resizes instead.
-    fn treeify_bin(&mut self) -> Result<(), NativeError> {
-        // An index of another collection's keys has no tree to model.
-        if self.foreign.is_some() {
+    /// Put every node at the head of its bin in a table of `size` bins.
+    fn move_to_heads(&mut self, size: usize) -> Result<(), NativeError> {
+        if size > crate::MAX_ARRAY_ELEMENTS {
+            return Err(crate::array_bound_error(size as u128));
+        }
+        let mut old = std::mem::replace(&mut self.bins, vec![Vec::new(); size]);
+        // `Hashtable` empties its old table from the last bin.
+        if self.layout == Layout::Hashtable {
+            old.reverse();
+        }
+        for node in old.into_iter().flatten() {
+            let bin = self.bin_in(node.hash, size);
+            self.bins[bin].insert(0, node);
+        }
+        Ok(())
+    }
+
+    /// The size at which a table of a [`Layout`] other than `HashMap`'s grows.
+    fn full_at(&self) -> i64 {
+        let size = self.bins.len();
+        match self.layout {
+            Layout::Concurrent => (size - size / 4) as i64,
+            _ => (size as f32 * self.load_factor) as i64,
+        }
+    }
+
+    /// Make the table, or its next larger one, of a [`Layout`] other than
+    /// `HashMap`'s.
+    fn grow(&mut self) -> Result<(), NativeError> {
+        self.version += 1;
+        self.synced = None;
+        let old = self.bins.len();
+        let doubled = if old == 0 {
+            self.threshold.max(1) as usize
+        } else {
+            old * 2
+        };
+        if doubled >= crate::MAX_ARRAY_ELEMENTS {
+            // More bins than this runtime makes: the keys are still found, in
+            // an order it does not know.
+            self.tainted = true;
+            if old == 0 {
+                self.move_to_heads(BINS_OF_UNKNOWN_ORDER)?;
+            }
+            self.threshold = i64::MAX;
             return Ok(());
         }
+        if old == 0 {
+            self.move_to_heads(doubled)?;
+        } else {
+            match self.layout {
+                Layout::HashMap => {}
+                Layout::Hashtable => self.move_to_heads(old * 2 + 1)?,
+                Layout::Weak => self.grow_weak(old * 2)?,
+                Layout::Concurrent => self.split_bins()?,
+            }
+        }
+        self.threshold = self.full_at();
+        Ok(())
+    }
+
+    fn grow_weak(&mut self, size: usize) -> Result<(), NativeError> {
+        let (old, full_at) = (self.bins.len(), self.full_at());
+        self.move_to_heads(size)?;
+        if (self.len() as i64) < full_at / 2 {
+            self.move_to_heads(old)?;
+        }
+        Ok(())
+    }
+
+    /// Double a `ConcurrentHashMap`'s table.
+    fn split_bins(&mut self) -> Result<(), NativeError> {
+        let old = self.bins.len();
+        if old * 2 > crate::MAX_ARRAY_ELEMENTS {
+            return Err(crate::array_bound_error(old as u128 * 2));
+        }
+        let mut bins = vec![Vec::new(); old * 2];
+        for (index, mut bin) in std::mem::take(&mut self.bins).into_iter().enumerate() {
+            let high = |node: &Node| node.hash as u32 as usize & old != 0;
+            let Some(last) = bin.last().map(high) else {
+                continue;
+            };
+            let run = bin
+                .iter()
+                .rposition(|node| high(node) != last)
+                .map_or(0, |before| before + 1);
+            let kept = bin.split_off(run);
+            for node in bin.into_iter().rev() {
+                bins[index + if high(&node) { old } else { 0 }].push(node);
+            }
+            bins[index + if last { old } else { 0 }].extend(kept);
+        }
+        // An unplaced key may have ended the old bin's last run elsewhere,
+        // and so turned around two nodes that share a new bin.
+        if !self.unplaced.is_empty() && bins.iter().any(|bin| bin.len() > 1) {
+            self.tainted = true;
+        }
+        self.bins = bins;
+        Ok(())
+    }
+
+    /// Double a `ConcurrentHashMap`'s table until it takes `mappings`.
+    fn grow_for(&mut self, mappings: usize) -> Result<(), NativeError> {
+        let wanted = i64::from(table_size_for((mappings + mappings / 2 + 1) as i64));
+        while wanted > self.threshold && self.bins.len() < MAXIMUM_CAPACITY {
+            self.grow()?;
+        }
+        Ok(())
+    }
+
+    /// Insert into a table of a [`Layout`] other than `HashMap`'s: all its
+    /// members put a new node the same way.
+    fn insert_laid_out(&mut self, key: &Value, hash: Option<i32>) -> Result<(), NativeError> {
+        let marker = collection_item_marker(key);
+        if self.bins.is_empty() {
+            self.grow()?;
+        }
+        if self.layout == Layout::Hashtable && self.len() as i64 >= self.threshold {
+            self.grow()?;
+        }
+        self.version += 1;
+        self.synced = None;
+        self.index.insert(marker.clone(), hash);
+        if let Some(hash) = hash {
+            let (bin, node) = (
+                self.bin_of(hash),
+                Node {
+                    marker,
+                    key: key.clone(),
+                    hash: self.spread(hash),
+                },
+            );
+            if self.layout == Layout::Concurrent {
+                let held = self.bins[bin].len();
+                self.bins[bin].push(node);
+                self.after_walk(held)?;
+            } else {
+                self.bins[bin].insert(0, node);
+            }
+        } else {
+            if self.layout == Layout::Concurrent {
+                self.unplaced_joins(TREEIFY_THRESHOLD);
+            }
+            self.unplaced.insert(marker, key.clone());
+        }
+        let size = self.len() as i64;
+        match self.layout {
+            Layout::Concurrent => {
+                while size >= self.threshold && self.bins.len() < MAXIMUM_CAPACITY {
+                    self.grow()?;
+                }
+            }
+            Layout::Weak if size > self.threshold => self.grow()?,
+            _ => {}
+        }
+        Ok(())
+    }
+
+    /// The nodes a `ConcurrentHashMap` write passes in the bin of `hash`: up
+    /// to the node `found`, or all of them. 0 for the other layouts, whose
+    /// writes only look at a bin's length when they add to it.
+    pub(crate) fn nodes_walked(&mut self, hash: Option<i32>, found: Option<&str>) -> usize {
+        // An unplaced key's own bin is not known: the longest one may be it.
+        if self.layout == Layout::Concurrent
+            && found.is_some_and(|marker| self.unplaced.contains_key(marker))
+        {
+            self.unplaced_joins(TREEIFY_THRESHOLD - 1);
+        }
+        let hash = match found {
+            Some(marker) => self.stored_hash(marker),
+            None => hash,
+        };
+        let (Layout::Concurrent, Some(hash), false) = (self.layout, hash, self.bins.is_empty())
+        else {
+            return 0;
+        };
+        let bin = &self.bins[self.bin_of(hash)];
+        found
+            .and_then(|marker| bin.iter().position(|node| node.marker == marker))
+            .map_or(bin.len(), |index| index + 1)
+    }
+
+    /// What a `ConcurrentHashMap` write does once it passed `walked` nodes,
+    /// also when it only replaced or removed a value: at 8 the table grows,
+    /// or the bin becomes a tree.
+    pub(crate) fn after_walk(&mut self, walked: usize) -> Result<(), NativeError> {
+        if self.layout != Layout::Concurrent {
+            return Ok(());
+        }
+        self.near_limit(walked, TREEIFY_THRESHOLD);
+        if walked < TREEIFY_THRESHOLD {
+            return Ok(());
+        }
+        if self.bins.len() < MIN_TREEIFY_CAPACITY {
+            return self.grow_for(self.bins.len() * 2);
+        }
+        self.treeified = true;
+        Ok(())
+    }
+
+    /// An unplaced key may sit in any bin. Where the `held` nodes of a bin
+    /// are below `limit` but reach it with the unplaced keys, whether Java
+    /// resized the table or built a tree there is not known, nor the order
+    /// afterwards.
+    fn near_limit(&mut self, held: usize, limit: usize) {
+        if !self.linked && held < limit && held + self.unplaced.len() >= limit {
+            self.tainted = true;
+        }
+    }
+
+    /// [`Self::near_limit`] for one more unplaced key, which may join the
+    /// longest bin.
+    fn unplaced_joins(&mut self, limit: usize) {
+        if !self.linked
+            && !self.tainted
+            && self.bins.iter().map(Vec::len).max().unwrap_or(0) + self.unplaced.len() >= limit
+        {
+            self.tainted = true;
+        }
+    }
+
+    /// `treeifyBin`: a table below 64 bins resizes instead.
+    fn treeify_bin(&mut self) -> Result<(), NativeError> {
         if self.bins.len() < MIN_TREEIFY_CAPACITY {
             self.resize()?;
         } else {
@@ -374,8 +714,37 @@ impl HashTable {
     /// `putMapEntries`' pre-sizing for `mappings` more entries, before they
     /// are put one by one.
     pub(crate) fn presize(&mut self, mappings: usize) -> Result<(), NativeError> {
-        if mappings == 0 {
-            return Ok(());
+        match self.layout {
+            // It grows for the entries it already has, even with none to add.
+            Layout::Concurrent => {
+                if self.bins.is_empty() {
+                    return Ok(());
+                }
+                return self.grow_for(self.len() + mappings);
+            }
+            Layout::Hashtable => return Ok(()),
+            _ if mappings == 0 => return Ok(()),
+            Layout::HashMap => {}
+            Layout::Weak => {
+                if self.bins.is_empty() {
+                    self.grow()?;
+                }
+                if mappings as i64 > self.threshold {
+                    let wanted = (mappings as f64 / f64::from(self.load_factor)).ceil();
+                    let wanted = (wanted as i64).min(MAXIMUM_CAPACITY as i64) as usize;
+                    let mut size = self.bins.len();
+                    while size < wanted {
+                        size *= 2;
+                    }
+                    if size > self.bins.len() {
+                        self.version += 1;
+                        self.synced = None;
+                        self.grow_weak(size)?;
+                        self.threshold = self.full_at();
+                    }
+                }
+                return Ok(());
+            }
         }
         if self.bins.is_empty() {
             let wanted = (mappings as f64 / f64::from(self.load_factor)).ceil();
@@ -399,6 +768,9 @@ impl HashTable {
     /// they search, whether or not the key is there, when the size already
     /// passed the threshold or no table is allocated.
     pub(crate) fn begin_compute(&mut self) -> Result<(), NativeError> {
+        if self.layout != Layout::HashMap {
+            return Ok(());
+        }
         if self.len() as i64 > self.threshold || self.bins.is_empty() {
             self.resize()?;
         }
@@ -409,6 +781,9 @@ impl HashTable {
     /// an identity hash): allocate, append to the bin's tail, treeify a bin
     /// that already held 8 nodes, resize past the threshold.
     pub(crate) fn insert(&mut self, key: &Value, hash: Option<i32>) -> Result<(), NativeError> {
+        if self.layout != Layout::HashMap {
+            return self.insert_laid_out(key, hash);
+        }
         let marker = collection_item_marker(key);
         let size = self.len() as i64;
         if self.bins.is_empty() {
@@ -416,7 +791,7 @@ impl HashTable {
         }
         self.version += 1;
         self.synced = None;
-        self.index.insert(marker.clone(), hash.map(spread));
+        self.index.insert(marker.clone(), hash);
         if self.linked {
             self.linked_order.push(marker.clone());
         }
@@ -429,10 +804,12 @@ impl HashTable {
                 key: key.clone(),
                 hash: spread,
             });
+            self.near_limit(held, TREEIFY_THRESHOLD);
             if held >= TREEIFY_THRESHOLD {
                 self.treeify_bin()?;
             }
         } else {
+            self.unplaced_joins(TREEIFY_THRESHOLD);
             self.unplaced.insert(marker, key.clone());
         }
         if size + 1 > self.threshold {
@@ -449,13 +826,16 @@ impl HashTable {
         key: &Value,
         hash: Option<i32>,
     ) -> Result<(), NativeError> {
+        if self.layout != Layout::HashMap {
+            return self.insert_laid_out(key, hash);
+        }
         let marker = collection_item_marker(key);
         if self.bins.is_empty() {
             self.resize()?;
         }
         self.version += 1;
         self.synced = None;
-        self.index.insert(marker.clone(), hash.map(spread));
+        self.index.insert(marker.clone(), hash);
         if self.linked {
             self.linked_order.push(marker.clone());
         }
@@ -471,10 +851,12 @@ impl HashTable {
                     hash: spread,
                 },
             );
+            self.near_limit(held, TREEIFY_THRESHOLD - 1);
             if held >= TREEIFY_THRESHOLD - 1 {
                 self.treeify_bin()?;
             }
         } else {
+            self.unplaced_joins(TREEIFY_THRESHOLD - 1);
             self.unplaced.insert(marker, key.clone());
         }
         Ok(())
@@ -482,7 +864,7 @@ impl HashTable {
 
     /// Unlink the node `marker`.
     pub(crate) fn remove(&mut self, marker: &str) {
-        let Some(spread) = self.index.remove(marker) else {
+        let Some(hash) = self.index.remove(marker) else {
             return;
         };
         if self.linked {
@@ -490,11 +872,11 @@ impl HashTable {
         }
         self.version += 1;
         self.synced = None;
-        let Some(spread) = spread else {
+        let Some(hash) = hash else {
             self.unplaced.remove(marker);
             return;
         };
-        let bin = spread as u32 as usize & (self.bins.len() - 1);
+        let bin = self.bin_of(hash);
         if let Some(index) = self.bins[bin].iter().position(|n| n.marker == marker) {
             self.bins[bin].remove(index);
         }
@@ -512,6 +894,10 @@ impl HashTable {
         self.synced = None;
     }
 }
+
+#[cfg(test)]
+#[path = "hash_table_tests.rs"]
+mod layout_tests;
 
 #[cfg(test)]
 #[path = "hash_perf_tests.rs"]

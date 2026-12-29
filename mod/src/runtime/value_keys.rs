@@ -20,8 +20,8 @@
 //!   node twice.
 //!
 //! The stored hash is the one the key had when it was put, kept in a
-//! [`HashTable`] used as an index only: the host's list, and so the order
-//! these collections iterate in, is left as it was. A key that another path
+//! [`HashTable`]. For the maps it is also the JDK's table, whose order the
+//! host's list is kept in; a `CopyOnWriteArraySet` keeps its own. A key that another path
 //! put into the list (a method reference, `Collections.addAll`) is hashed at
 //! the next lookup when its hash runs unseen and cannot change, and is found
 //! as the same object otherwise. Strings, boxes, enum constants and objects
@@ -37,7 +37,7 @@
 
 use super::*;
 use hash_collections::{Lookup, TableKind};
-use hash_table::HashTable;
+use hash_table::{HashTable, Layout};
 use object_methods::{CollectionKind, Equality, identical};
 
 /// How a collection that is no `HashMap` compares keys.
@@ -49,6 +49,34 @@ pub(crate) enum KeyRule {
     Weak,
     /// `CopyOnWriteArraySet`.
     Array,
+}
+
+impl KeyRule {
+    /// The table such a map keeps, which its order comes from. `None`: it
+    /// keeps its elements as they were added.
+    fn layout(self) -> Option<Layout> {
+        match self {
+            Self::Concurrent => Some(Layout::Concurrent),
+            Self::Hashtable => Some(Layout::Hashtable),
+            Self::Weak => Some(Layout::Weak),
+            Self::Array => None,
+        }
+    }
+
+    /// The table a copy constructor starts with, for `mappings` entries.
+    fn copy_table(self, mappings: usize) -> HashTable {
+        let mut table = HashTable::for_copy(self.layout().unwrap_or(Layout::HashMap), mappings);
+        table.foreign = Some(self);
+        table
+    }
+
+    /// The table of a new map made with these arguments.
+    fn table(self, capacity: Option<i32>, load_factor: f32) -> HashTable {
+        let layout = self.layout().unwrap_or(Layout::HashMap);
+        let mut table = HashTable::laid_out(layout, capacity, load_factor);
+        table.foreign = Some(self);
+        table
+    }
 }
 
 /// Where a call's keys are.
@@ -449,7 +477,7 @@ impl<H: Host> Runtime<'_, H> {
         // The very object under this hash, where no comparison can be seen:
         // found without asking the rest of its bin.
         let marker = collection_item_marker(key);
-        if table.stored_hash(&marker) == Some(hash_table::spread(hash))
+        if table.stored_hash(&marker) == Some(hash)
             && !self.value_key(key)
             && (rule != KeyRule::Hashtable || self.all_silent(&table.candidates(hash)))
         {
@@ -580,29 +608,158 @@ impl<H: Host> Runtime<'_, H> {
         {
             return Ok(old.unwrap_or_else(|| HashTable::new(None, 0.75)));
         }
-        let mut table = key_table(Some(rule));
         // `CopyOnWriteArraySet` keeps no hashes.
-        if rule != KeyRule::Array {
-            // A key that left the list and came back was hashed again.
-            let stayed = self.host.stayed_collection_keys(&target.marker);
-            let entries = self.collection_elements(&target.list)?;
-            for key in entries.iter().step_by(2) {
-                let marker = collection_item_marker(key);
-                let kept = old.as_ref().filter(|old| {
-                    old.contains(&marker)
-                        && stayed.as_ref().is_none_or(|keys| keys.contains(&marker))
-                });
-                let hash = match kept.and_then(|old| old.stored_hash(&marker)) {
-                    // Stored spread, which is its own inverse.
-                    Some(spread) => Some(hash_table::spread(spread)),
-                    None => self.settled_hash(key)?,
-                };
-                table.insert(key, hash)?;
-            }
-            self.host.index_collection_keys(&target.marker, 2);
+        if rule == KeyRule::Array {
+            let mut table = rule.table(None, 0.75);
+            table.synced = generation;
+            return Ok(table);
         }
-        table.synced = generation;
+        let mut table = old
+            .filter(|old| old.foreign == Some(rule))
+            .unwrap_or_else(|| self.new_table(&target.marker, rule));
+        // Another path changed the list: what left it leaves the table, and
+        // what it added goes in. A key that left and came back was hashed
+        // again.
+        let stayed = self.host.stayed_collection_keys(&target.marker);
+        let entries = self.collection_elements(&target.list)?;
+        let present: std::collections::HashSet<String> = entries
+            .iter()
+            .step_by(2)
+            .map(collection_item_marker)
+            .collect();
+        for marker in table.order() {
+            if !present.contains(&marker)
+                || stayed.as_ref().is_some_and(|keys| !keys.contains(&marker))
+            {
+                table.remove(&marker);
+            }
+        }
+        for key in entries.iter().step_by(2) {
+            let marker = collection_item_marker(key);
+            if table.stored_hash(&marker).is_some() {
+                table.refresh_named(&marker, key);
+                continue;
+            }
+            let hash = self.node_hash(rule, key)?;
+            if table.contains(&marker) {
+                if hash.is_none() {
+                    table.refresh_named(&marker, key);
+                    continue;
+                }
+                table.remove(&marker);
+            }
+            table.insert(key, hash)?;
+        }
+        table.positions = None;
+        self.sort_entries(target, &table)?;
+        self.keys_synced(target, &mut table);
         Ok(table)
+    }
+
+    /// The table of a map no constructor call was seen for.
+    fn new_table(&self, marker: &str, rule: KeyRule) -> HashTable {
+        let properties = marker.starts_with("java/util/Properties#");
+        rule.table(properties.then_some(8), 0.75)
+    }
+
+    /// The hash a node of `key` is kept under. `WeakHashMap` keeps an object
+    /// of its own in place of `null`, whose identity hash picks the bin.
+    fn node_hash(&mut self, rule: KeyRule, key: &Value) -> Result<Option<i32>, NativeError> {
+        if rule == KeyRule::Weak && *key == Value::Ref(None) {
+            return Ok(None);
+        }
+        self.settled_hash(key)
+    }
+
+    /// Put the host's list in the order of `table`, where that is known.
+    fn sort_entries(&mut self, target: &Target, table: &HashTable) -> Result<(), NativeError> {
+        if !table.ordered() {
+            return Ok(());
+        }
+        let entries = self.collection_elements(&target.list)?;
+        let mut pairs: std::collections::HashMap<String, &[Value]> = entries
+            .chunks(2)
+            .map(|pair| (collection_item_marker(&pair[0]), pair))
+            .collect();
+        let order = table.order();
+        let sorted: Vec<Value> = order
+            .iter()
+            .filter_map(|marker| pairs.remove(marker))
+            .flatten()
+            .cloned()
+            .collect();
+        if sorted.len() == entries.len() && sorted != entries {
+            self.host.replace_mutable_collection(&target.list, sorted);
+        }
+        Ok(())
+    }
+
+    /// The host's list of `target` after its table took or lost a node: the
+    /// table's order again, where growing or a key of known hash changed it.
+    fn entries_moved(
+        &mut self,
+        target: &Target,
+        table: &mut HashTable,
+        before: (bool, usize),
+    ) -> Result<(), NativeError> {
+        if table.foreign.is_some_and(|rule| rule != KeyRule::Array) && table.ordered() {
+            table.positions = None;
+            if before != (true, table.capacity()) {
+                self.sort_entries(target, table)?;
+            }
+        }
+        self.keys_synced(target, table);
+        Ok(())
+    }
+
+    /// Whether the order `map` (or a set over one) is walked in is unknown,
+    /// its list being put in that order where it is known. `None`: it is no
+    /// map this module lays out.
+    pub(crate) fn laid_out_unknown(&mut self, map: &Value) -> Result<Option<bool>, NativeError> {
+        // A `Collections` wrapper is walked as the map behind it is.
+        if self.collection_uncertain(map) {
+            return Ok(None);
+        }
+        let map = &self.root_map_of_view(map.clone()).0;
+        let Some(target) = self
+            .value_target(map)
+            .filter(|target| target.rule.and_then(KeyRule::layout).is_some())
+        else {
+            return Ok(None);
+        };
+        if self.collection_uncertain(map) || self.collection_uncertain(&target.list) {
+            return Ok(None);
+        }
+        let table = self.open_keys(&target)?;
+        let unknown = table.order_unknown();
+        self.host.store_hash_table(&target.marker, table);
+        if unknown {
+            self.host
+                .mark_nondeterministic("java-random-hash-collection-order");
+        }
+        Ok(Some(unknown))
+    }
+
+    /// The positions of a `Hashtable`'s or a `WeakHashMap`'s entries in the
+    /// order their `forEach` meets them, which is not their iterator's.
+    pub(crate) fn walked_forwards(
+        &mut self,
+        map: &Value,
+    ) -> Result<Option<Vec<usize>>, NativeError> {
+        // `Collections.unmodifiableMap(m).forEach` is `m.forEach`.
+        let map = self.unwrap_collection_view_marker(map).map_or_else(
+            || map.clone(),
+            |marker| crate::runtime::jar_object::stored_value(&marker),
+        );
+        let Some(target) = self.value_target(&map).filter(|target| {
+            !target.set && matches!(target.rule, Some(KeyRule::Hashtable | KeyRule::Weak))
+        }) else {
+            return Ok(None);
+        };
+        let table = self.open_keys(&target)?;
+        let walked = table.ordered().then(|| table.forwards());
+        self.host.store_hash_table(&target.marker, table);
+        Ok(walked)
     }
 
     /// Where `key` is in a collection that is no `HashMap`, and the hash it
@@ -651,7 +808,7 @@ impl<H: Host> Runtime<'_, H> {
             });
         }
         if same_marker && table.contains(&marker) {
-            let hash = table.stored_hash(&marker).map(hash_table::spread);
+            let hash = table.stored_hash(&marker);
             // `Hashtable` asks every stored key of the hash its `equals`.
             if rule != KeyRule::Hashtable
                 || hash.is_none_or(|hash| self.all_silent(&table.candidates(hash)))
@@ -711,6 +868,11 @@ impl<H: Host> Runtime<'_, H> {
         let step = if target.kind.map { 2 } else { 1 };
         let list = self.host.collection_slice(&target.marker)?;
         let marker = collection_item_marker(stored);
+        if table.foreign.is_some()
+            && let Some(at) = self.synced_position(&target.marker, table, stored, step)
+        {
+            return Some(at);
+        }
         if !matches!(target.rule, None | Some(KeyRule::Array)) {
             let positions = table.positions.get_or_insert_with(|| {
                 list.iter()
@@ -734,6 +896,22 @@ impl<H: Host> Runtime<'_, H> {
             .unwrap_or(Value::Ref(None))
     }
 
+    /// Whether the list is as `table` left it. When a nested call changed it
+    /// meanwhile, positions are looked up in the list itself, and the next
+    /// call puts the two back in step.
+    fn in_step(&self, target: &Target, table: &mut HashTable) -> bool {
+        if matches!(target.rule, None | Some(KeyRule::Array)) {
+            return true;
+        }
+        let in_step = table.synced.is_some()
+            && table.synced == self.host.collection_generation(&target.marker);
+        if !in_step {
+            table.synced = None;
+            table.positions = None;
+        }
+        in_step
+    }
+
     fn set_entry_value(
         &mut self,
         target: &Target,
@@ -744,13 +922,16 @@ impl<H: Host> Runtime<'_, H> {
         if self.keys_stale(target, table) {
             return;
         }
+        let in_step = self.in_step(target, table);
         let Some(at) = self.entry_position(target, table, stored) else {
             return;
         };
         if let Some(list) = self.host.collection_vec_mut(&target.marker) {
             list[at + 1] = value;
         }
-        self.keys_synced(target, table);
+        if in_step {
+            self.keys_synced(target, table);
+        }
     }
 
     fn push_entry(
@@ -764,28 +945,46 @@ impl<H: Host> Runtime<'_, H> {
         if self.keys_stale(target, table) {
             return Ok(());
         }
+        let in_step = self.in_step(target, table);
+        let before = (table.ordered(), table.capacity());
         if target.rule != Some(KeyRule::Array) {
+            let hash =
+                hash.filter(|_| target.rule != Some(KeyRule::Weak) || *key != Value::Ref(None));
             table.insert(key, hash)?;
         }
         let step = 1 + usize::from(value.is_some());
+        let marker = collection_item_marker(key);
+        let laid_out = target.rule.is_some_and(|rule| rule != KeyRule::Array);
+        let rank = (in_step && laid_out && table.ordered() && before == (true, table.capacity()))
+            .then(|| table.rank_of(&marker))
+            .flatten();
         if let Some(list) = self.host.collection_vec_mut(&target.marker) {
+            let at = rank.map_or(list.len(), |rank| rank * step);
             if let Some(positions) = &mut table.positions {
-                positions.insert(collection_item_marker(key), list.len() / step);
+                positions.insert(marker, at / step);
             }
-            list.push(key.clone());
-            list.extend(value);
+            list.splice(at..at, std::iter::once(key.clone()).chain(value));
         }
-        self.keys_synced(target, table);
-        Ok(())
+        if !in_step {
+            return Ok(());
+        }
+        self.entries_moved(target, table, before)
     }
 
-    fn drop_entry(&mut self, target: &Target, table: &mut HashTable, stored: &Value) {
+    fn drop_entry(
+        &mut self,
+        target: &Target,
+        table: &mut HashTable,
+        stored: &Value,
+    ) -> Result<(), NativeError> {
         if self.keys_stale(target, table) {
-            return;
+            return Ok(());
         }
+        let in_step = self.in_step(target, table);
         let Some(at) = self.entry_position(target, table, stored) else {
-            return;
+            return Ok(());
         };
+        let before = (table.ordered(), table.capacity());
         let step = if target.kind.map { 2 } else { 1 };
         if let Some(list) = self.host.collection_vec_mut(&target.marker) {
             list.drain(at..at + step);
@@ -800,7 +999,26 @@ impl<H: Host> Runtime<'_, H> {
                 }
             }
         }
-        self.keys_synced(target, table);
+        if !in_step {
+            return Ok(());
+        }
+        self.entries_moved(target, table, before)
+    }
+
+    /// The end of a write that passed `walked` nodes of a bin and added none.
+    fn write_walked(
+        &mut self,
+        target: &Target,
+        table: &mut HashTable,
+        walked: usize,
+    ) -> Result<(), NativeError> {
+        let in_step = self.in_step(target, table);
+        let before = (table.ordered(), table.capacity());
+        table.after_walk(walked)?;
+        if in_step && before != (table.ordered(), table.capacity()) {
+            self.entries_moved(target, table, before)?;
+        }
+        Ok(())
     }
 
     /// The list and the table changed together.
@@ -880,6 +1098,8 @@ impl<H: Host> Runtime<'_, H> {
                 if !only_if_absent || old == Value::Ref(None) {
                     self.set_entry_value(target, table, &stored, value);
                 }
+                let walked = table.nodes_walked(None, Some(&collection_item_marker(&stored)));
+                self.write_walked(target, table, walked)?;
                 Ok(Some(old))
             }
             Lookup::Absent => {
@@ -973,7 +1193,7 @@ impl<H: Host> Runtime<'_, H> {
                 } else {
                     TRUE
                 };
-                self.drop_entry(target, table, &stored);
+                self.drop_entry(target, table, &stored)?;
                 Some(Some(value))
             }
         })
@@ -1015,6 +1235,14 @@ impl<H: Host> Runtime<'_, H> {
         };
         if r.name == "<init>" {
             return self.value_keyed_copy(r, receiver, args);
+        }
+        let unknown = self.laid_out_unknown(receiver)?;
+        if unknown == Some(true) && !hash_collections::order_insensitive(&r.name) {
+            return self.count_and_continue(r);
+        }
+        // `stringPropertyNames` walks the defaults too: each in its own order.
+        if r.name == "stringPropertyNames" && self.defaults_order_unknown(receiver)? {
+            return self.count_and_continue(r);
         }
         match r.name.as_str() {
             "putAll" | "addAll" | "containsAll" | "removeAll" | "retainAll" | "equals" => {}
@@ -1095,6 +1323,24 @@ impl<H: Host> Runtime<'_, H> {
         answer
     }
 
+    /// Puts every table `properties` falls back on in its order; `true` when
+    /// one of those orders is unknown.
+    fn defaults_order_unknown(&mut self, properties: &Value) -> Result<bool, NativeError> {
+        let mut unknown = false;
+        let mut seen = std::collections::HashSet::new();
+        let mut current = expect_ref(properties).cloned();
+        while let Some(marker) = current
+            && seen.insert(marker.clone())
+        {
+            current = self.host.properties_defaults_of(&marker);
+            if let Some(defaults) = &current {
+                let defaults = crate::runtime::jar_object::stored_value(defaults);
+                unknown |= self.laid_out_unknown(&defaults)? == Some(true);
+            }
+        }
+        Ok(unknown)
+    }
+
     /// Whether the call is one of a `Hashtable` that compares by the stored
     /// value's `equals`, and a value it asks has its own: any value for a
     /// search, the key's for `remove(k, v)` and `replace(k, v, w)`.
@@ -1141,7 +1387,7 @@ impl<H: Host> Runtime<'_, H> {
         let Some(table) = self.host.take_hash_table(marker) else {
             return false;
         };
-        let indexed = table.foreign.is_some_and(|rule| rule != KeyRule::Array);
+        let indexed = table.foreign.is_some_and(|rule| rule.layout().is_some());
         self.host.store_hash_table(marker, table);
         indexed
     }
@@ -1154,7 +1400,7 @@ impl<H: Host> Runtime<'_, H> {
                 !target.set
             }
             "add" | "contains" => target.set,
-            "remove" => true,
+            "remove" | "putAll" => true,
             _ => false,
         };
         keyed && !args.is_empty() && target.rule.is_some() && self.indexes_keys(&target.list)
@@ -1265,6 +1511,12 @@ impl<H: Host> Runtime<'_, H> {
         if self.asks_stored_values(&target.list, name, args) {
             return Ok(true);
         }
+        // The host compares a `Properties` by identity.
+        if name == "equals"
+            && self.host_collection_class(&target.list).as_deref() == Some("java/util/Properties")
+        {
+            return Ok(true);
+        }
         // `putAll` into a map that takes no `null`.
         if let ("putAll", [source]) = (name, args)
             && matches!(target.rule, Some(KeyRule::Concurrent | KeyRule::Hashtable))
@@ -1349,7 +1601,7 @@ impl<H: Host> Runtime<'_, H> {
                         if rule == KeyRule::Weak && !self.silent_key(key, 0) {
                             self.target_find(target, table, key)?;
                         }
-                        self.drop_entry(target, table, &stored);
+                        self.drop_entry(target, table, &stored)?;
                     }
                     boolean(matches)
                 }
@@ -1418,6 +1670,13 @@ impl<H: Host> Runtime<'_, H> {
                     return self.count_and_continue(r);
                 }
                 let entries = self.collection_elements(source)?;
+                // `m.putAll(m)`, also through a wrapper: its table is `table`.
+                if self.unwrap_collection_view_marker(source).as_ref() != Some(&target.marker) {
+                    table.tainted |= self.source_order_unknown(source)?;
+                }
+                let before = (table.ordered(), table.capacity());
+                table.presize(entries.len() / 2)?;
+                self.entries_moved(target, table, before)?;
                 for pair in entries.chunks(2) {
                     let [key, value] = pair else { continue };
                     if rule != KeyRule::Weak
@@ -1597,35 +1856,13 @@ impl<H: Host> Runtime<'_, H> {
         self.hash_aware_contains(source, element)
     }
 
-    /// Whether the order `source` is walked in is not the one its list has: a
-    /// random or identity order, or a `ConcurrentHashMap`, `Hashtable` or
-    /// `WeakHashMap` (or a view or wrapper of one).
-    fn source_order_unknown(&mut self, source: &Value) -> bool {
-        if self.random_order(source) || self.identity_set_order_unknown(source) {
-            return true;
-        }
-        let source = self.root_map_of_view(source.clone()).0;
-        let viewed = expect_ref(&source)
-            .filter(|marker| self.host.is_view_copy(marker))
-            .and_then(|marker| self.host.view_copy_source(marker))
-            .map(|map| {
-                self.root_map_of_view(crate::runtime::jar_object::stored_value(&map))
-                    .0
-            });
-        matches!(
-            self.value_target(viewed.as_ref().unwrap_or(&source))
-                .and_then(|target| target.rule),
-            Some(KeyRule::Concurrent | KeyRule::Hashtable | KeyRule::Weak)
-        )
-    }
-
     /// Whether putting the entries of the map `source` one by one can show
     /// an order that its list does not have.
     pub(crate) fn copy_order_unknown(&mut self, source: &Value) -> Result<bool, NativeError> {
         let entries = self.collection_elements(source)?;
         Ok(entries.len() > 2
             && !entries.iter().step_by(2).all(|key| self.silent_key(key, 0))
-            && self.source_order_unknown(source))
+            && self.source_order_unknown(source)?)
     }
 
     /// Whether `collection`'s keys are the ones `target` holds.
@@ -1723,7 +1960,7 @@ impl<H: Host> Runtime<'_, H> {
             .step_by(step)
             .collect();
         let silent = self.all_silent(&mine) && self.all_silent(&theirs);
-        if !silent && theirs.len() > 1 && self.source_order_unknown(source) {
+        if !silent && theirs.len() > 1 && self.source_order_unknown(source)? {
             return self.count_and_continue(r);
         }
         // These maps throw part-way through a `null` element.
@@ -1799,8 +2036,7 @@ impl<H: Host> Runtime<'_, H> {
                 // The set's own iteration order shows in the calls.
                 let ordered = match target.rule {
                     Some(KeyRule::Array) => true,
-                    None => !table.order_unknown(),
-                    Some(_) => false,
+                    _ => !table.order_unknown(),
                 };
                 if !silent && !ordered && mine.len() > 1 {
                     return self.count_and_continue(r);
@@ -1821,7 +2057,7 @@ impl<H: Host> Runtime<'_, H> {
                     if !silent && matches!(target.rule, Some(KeyRule::Concurrent | KeyRule::Weak)) {
                         self.java_hash(element)?;
                     }
-                    self.drop_entry(target, table, element);
+                    self.drop_entry(target, table, element)?;
                     changed = true;
                 }
                 boolean(changed)
@@ -1865,7 +2101,7 @@ impl<H: Host> Runtime<'_, H> {
         if self.shares_keys(other, target) {
             return boolean(true);
         }
-        if !silent && theirs.len() > 1 && self.source_order_unknown(other) {
+        if !silent && theirs.len() > 1 && self.source_order_unknown(other)? {
             return self.count_and_continue(r);
         }
         // `CopyOnWriteArraySet.equals` matches each element once.
@@ -1999,7 +2235,7 @@ impl<H: Host> Runtime<'_, H> {
             && r.name == "containsAll"
             && pairs.len() > 1
             && !pairs.iter().all(|(key, _)| self.silent_key(key, 0))
-            && self.source_order_unknown(source)
+            && self.source_order_unknown(source)?
         {
             return self.count_and_continue(r);
         }
@@ -2096,57 +2332,195 @@ impl<H: Host> Runtime<'_, H> {
         Ok(Some(Value::Int(1)))
     }
 
-    /// `new ConcurrentHashMap<>(map)` and its kind: the entries are put one
-    /// by one, so the keys are hashed (and merged) as the JDK does.
+    /// Whether the order `source` hands its entries over in is unknown: that
+    /// of the map behind it, where `source` is a view or a wrapper of one.
+    fn source_order_unknown(&mut self, source: &Value) -> Result<bool, NativeError> {
+        if self.random_order(source) || self.identity_set_order_unknown(source) {
+            return Ok(true);
+        }
+        let root = self.root_map_of_view(source.clone()).0;
+        let viewed = expect_ref(&root)
+            .filter(|marker| self.host.is_view_copy(marker))
+            .and_then(|marker| self.host.view_copy_source(marker))
+            .map(|map| {
+                self.root_map_of_view(crate::runtime::jar_object::stored_value(&map))
+                    .0
+            });
+        let source = viewed.as_ref().unwrap_or(&root);
+        if let Some(unknown) = self.laid_out_unknown(source)? {
+            return Ok(unknown);
+        }
+        if self.hash_table_kind(source).is_none() {
+            return Ok(false);
+        }
+        self.resync_hash_table(source)?;
+        let Some(marker) = expect_ref(source).cloned() else {
+            return Ok(false);
+        };
+        Ok(self.host.take_hash_table(&marker).is_some_and(|table| {
+            let unknown = table.order_unknown();
+            self.host.store_hash_table(&marker, table);
+            unknown
+        }))
+    }
+
+    /// The constructors of the maps and sets this module answers for. A map
+    /// takes its table's size from its arguments, and a copy's entries are
+    /// put one by one, so the keys are hashed (and merged) as the JDK does.
     fn value_keyed_copy(
         &mut self,
         r: &MethodRef,
         receiver: &Value,
         args: &[Value],
     ) -> Result<Option<Value>, NativeError> {
-        let array = r.owner == "java/util/concurrent/CopyOnWriteArraySet";
-        let map = matches!(
-            r.owner.as_str(),
-            "java/util/concurrent/ConcurrentHashMap"
-                | "java/util/Hashtable"
-                | "java/util/WeakHashMap"
+        if r.owner == "java/util/concurrent/CopyOnWriteArraySet" {
+            return self.array_set_copy(r, receiver, args);
+        }
+        self.construct_laid_out(r, receiver, args)
+    }
+
+    /// `new ConcurrentHashMap(...)`, `new Properties(...)`,
+    /// `new Hashtable(...)` and `new WeakHashMap(...)`.
+    pub(crate) fn construct_laid_out(
+        &mut self,
+        r: &MethodRef,
+        receiver: &Value,
+        args: &[Value],
+    ) -> Result<Option<Value>, NativeError> {
+        let rule = match r.owner.as_str() {
+            "java/util/concurrent/ConcurrentHashMap" | "java/util/Properties" => {
+                KeyRule::Concurrent
+            }
+            "java/util/Hashtable" => KeyRule::Hashtable,
+            "java/util/WeakHashMap" => KeyRule::Weak,
+            _ => return Ok(None),
+        };
+        let Some(marker) = expect_ref(receiver).cloned() else {
+            return Ok(None);
+        };
+        if r.descriptor == "(Ljava/util/Map;)V"
+            && let [source] = args
+        {
+            return self.copy_laid_out(r, receiver, rule, source);
+        }
+        let properties = r.owner == "java/util/Properties";
+        let (capacity, load_factor) = match (r.descriptor.as_str(), args) {
+            ("()V", []) => (properties.then_some(8), 0.75),
+            ("(Ljava/util/Properties;)V", [_]) if properties => (Some(8), 0.75),
+            ("(I)V", [Value::Int(capacity)]) => (Some(*capacity), 0.75),
+            ("(IF)V", [Value::Int(capacity), Value::Float(load)]) => {
+                (Some(*capacity), *load as f32)
+            }
+            (
+                "(IFI)V",
+                [
+                    Value::Int(capacity),
+                    Value::Float(load),
+                    Value::Int(writers),
+                ],
+            ) => {
+                if *writers <= 0 {
+                    return Err(illegal_argument(None));
+                }
+                // A negative capacity is refused whatever the other is.
+                let wanted = if *capacity < 0 {
+                    *capacity
+                } else {
+                    *capacity.max(writers)
+                };
+                (Some(wanted), *load as f32)
+            }
+            _ => return Ok(None),
+        };
+        check_sizes(rule, capacity, load_factor)?;
+        let answer = if properties {
+            self.host.invoke_instance(r, receiver, args)?
+        } else {
+            self.host
+                .invoke_instance(&empty_constructor(&r.owner), receiver, &[])?
+        };
+        self.host
+            .store_hash_table(&marker, rule.table(capacity, load_factor));
+        Ok(Some(answer))
+    }
+
+    /// `new ConcurrentHashMap<>(map)` and its kind.
+    fn copy_laid_out(
+        &mut self,
+        r: &MethodRef,
+        receiver: &Value,
+        rule: KeyRule,
+        source: &Value,
+    ) -> Result<Option<Value>, NativeError> {
+        if *source == Value::Ref(None) {
+            let name = if rule == KeyRule::Hashtable { "t" } else { "m" };
+            return Err(null_pointer(Some(&format!(
+                "Cannot invoke \"java.util.Map.size()\" because \"{name}\" is null"
+            ))));
+        }
+        if self.host_collection_kind(source) != Some(CollectionKind::Map)
+            || self.collection_uncertain(source)
+        {
+            return self.count_and_continue(r);
+        }
+        self.host
+            .invoke_instance(&empty_constructor(&r.owner), receiver, &[])?;
+        let Some(target) = self.value_target(receiver) else {
+            return Ok(None);
+        };
+        let mappings = self.collection_elements(source)?.len() / 2;
+        let mut table = rule.copy_table(mappings);
+        table.synced = self.host.collection_generation(&target.marker);
+        let add = MethodRef {
+            owner: r.owner.clone(),
+            name: "putAll".into(),
+            descriptor: r.descriptor.clone(),
+        };
+        let answer = self.value_map_member(
+            &add,
+            receiver,
+            &target,
+            &mut table,
+            std::slice::from_ref(source),
         );
+        if self.close_keys(&target, table) {
+            return self.count_and_continue(r);
+        }
+        answer.map(|_| Some(Value::Void))
+    }
+
+    /// `new CopyOnWriteArraySet<>(collection)`.
+    fn array_set_copy(
+        &mut self,
+        r: &MethodRef,
+        receiver: &Value,
+        args: &[Value],
+    ) -> Result<Option<Value>, NativeError> {
         let [source] = args else {
             return Ok(None);
         };
-        let fits = (map && r.descriptor == "(Ljava/util/Map;)V")
-            || (array && r.descriptor == "(Ljava/util/Collection;)V");
-        if !fits || self.host_collection_kind(source).is_none() || self.collection_uncertain(source)
+        if r.descriptor != "(Ljava/util/Collection;)V"
+            || self.host_collection_kind(source).is_none()
+            || self.collection_uncertain(source)
+            || !self
+                .collection_elements(source)?
+                .iter()
+                .any(|key| self.value_key(key))
         {
             return Ok(None);
         }
-        let step = if map { 2 } else { 1 };
-        let entries = self.collection_elements(source)?;
-        if !(map && entries.contains(&Value::Ref(None)) && r.owner == "java/util/Hashtable")
-            && !entries.iter().step_by(step).any(|key| self.value_key(key))
-        {
-            return Ok(None);
-        }
-        let empty = MethodRef {
-            owner: r.owner.clone(),
-            name: "<init>".into(),
-            descriptor: "()V".into(),
-        };
-        self.host.invoke_instance(&empty, receiver, &[])?;
+        self.host
+            .invoke_instance(&empty_constructor(&r.owner), receiver, &[])?;
         let Some(target) = self.value_target(receiver) else {
             return Ok(None);
         };
         let mut table = self.open_keys(&target)?;
         let add = MethodRef {
             owner: r.owner.clone(),
-            name: if map { "putAll" } else { "addAll" }.into(),
+            name: "addAll".into(),
             descriptor: r.descriptor.clone(),
         };
-        let answer = if map {
-            self.value_map_member(&add, receiver, &target, &mut table, args)
-        } else {
-            self.value_set_member(&add, receiver, &target, &mut table, args)
-        };
+        let answer = self.value_set_member(&add, receiver, &target, &mut table, args);
         if self.close_keys(&target, table) {
             return self.count_and_continue(r);
         }
@@ -2191,7 +2565,8 @@ impl<H: Host> Runtime<'_, H> {
 
     /// What `compute*`/`merge` leaves in `map`: the new `value` (`None`: the
     /// entry goes) for the node `held`, or for `key` of hash `hash` where
-    /// there is none. The list is changed in place.
+    /// there is none. The list is changed in place. `lengthens` is `false`
+    /// for `computeIfPresent`, which never looks at a bin's length.
     pub(crate) fn value_compute_store(
         &mut self,
         map: &Value,
@@ -2199,6 +2574,7 @@ impl<H: Host> Runtime<'_, H> {
         key: &Value,
         hash: Option<i32>,
         value: Option<Value>,
+        lengthens: bool,
     ) -> Result<(), NativeError> {
         let Some(target) = self.value_target(map).filter(|target| !target.set) else {
             return Ok(());
@@ -2206,21 +2582,66 @@ impl<H: Host> Runtime<'_, H> {
         let mut table = self.open_keys(&target)?;
         // The function may have taken the node out meanwhile.
         let held = held.filter(|held| self.entry_position(&target, &mut table, held).is_some());
+        // `push_entry` looks at the length itself.
+        let walked = match (held, &value) {
+            (None, Some(_)) => 0,
+            _ if !lengthens => 0,
+            _ => table.nodes_walked(hash, held.map(collection_item_marker).as_deref()),
+        };
         let result = match (held, value) {
             (Some(stored), Some(value)) => {
                 self.set_entry_value(&target, &mut table, stored, value);
                 Ok(())
             }
-            (Some(stored), None) => {
-                self.drop_entry(&target, &mut table, stored);
-                Ok(())
-            }
+            (Some(stored), None) => self.drop_entry(&target, &mut table, stored),
             (None, Some(value)) => self.push_entry(&target, &mut table, key, hash, Some(value)),
             (None, None) => Ok(()),
         };
+        let result = result.and_then(|()| self.write_walked(&target, &mut table, walked));
         self.host.store_hash_table(&target.marker, table);
         result
     }
+}
+
+fn empty_constructor(owner: &str) -> MethodRef {
+    MethodRef {
+        owner: owner.into(),
+        name: "<init>".into(),
+        descriptor: "()V".into(),
+    }
+}
+
+fn illegal_argument(message: Option<String>) -> NativeError {
+    NativeError::UncaughtException {
+        class: "java/lang/IllegalArgumentException".into(),
+        message,
+        frame: None,
+    }
+}
+
+/// The sizes a constructor refuses, with what it says of them.
+fn check_sizes(rule: KeyRule, capacity: Option<i32>, load: f32) -> Result<(), NativeError> {
+    let says = |text: String| (rule != KeyRule::Concurrent).then_some(text);
+    if let Some(capacity) = capacity.filter(|capacity| *capacity < 0) {
+        let name = if rule == KeyRule::Weak {
+            "Initial Capacity"
+        } else {
+            "Capacity"
+        };
+        return Err(illegal_argument(says(format!(
+            "Illegal {name}: {capacity}"
+        ))));
+    }
+    if load <= 0.0 || load.is_nan() {
+        let name = if rule == KeyRule::Weak {
+            "Load factor"
+        } else {
+            "Load"
+        };
+        let load = format_java_float32(f64::from(load));
+        return Err(illegal_argument(says(format!("Illegal {name}: {load}"))));
+    }
+    Ok(())
 }
 
 /// Whether the `null` the `getfield` at `at` reads of the field `name` is
@@ -2269,14 +2690,6 @@ fn null_tolerated(file: &ClassFile, code: &[u8], at: usize, name: &str) -> bool 
             .is_some_and(|call| call.owner == "java/util/Objects"),
         _ => false,
     }
-}
-
-/// An empty index of the keys of a collection that compares them by `rule`.
-/// Its order is never read, so it keeps none.
-fn key_table(rule: Option<KeyRule>) -> HashTable {
-    let mut table = HashTable::new(None, 0.75);
-    table.foreign = rule;
-    table
 }
 
 /// The JDK methods a silent `equals` or `hashCode` may call.
