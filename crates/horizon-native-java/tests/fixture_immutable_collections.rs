@@ -1611,6 +1611,29 @@ public class Answers {
         return run(() -> s.contains(new Object()));
     }
 
+    public static String emptyTreeReplace() {
+        return run(() -> new TreeMap<Object, Object>().replace(new Object(), 1));
+    }
+
+    public static String emptyTreeComputeIfPresent() {
+        return run(() -> new TreeMap<Object, Object>().computeIfPresent(new Object(), (k, v) -> 1));
+    }
+
+    public static String emptyTreeContainsAll() {
+        return run(() -> new TreeSet<Object>().containsAll(List.of(new Object())));
+    }
+
+    public static String emptySkipListContains() {
+        return run(() -> new ConcurrentSkipListSet<Object>().contains(new Object()));
+    }
+
+    public static String queueOfOrderedKeySet() {
+        var m = new ConcurrentSkipListMap<String, Integer>(Comparator.reverseOrder());
+        m.put("a", 1);
+        m.put("c", 3);
+        return run(() -> new PriorityQueue<>(m.keySet()).peek());
+    }
+
     public static String simpleEntryFreshValue() {
         var k = new AbstractMap.SimpleEntry<>(1, new Fresh());
         var s = new HashSet<Object>();
@@ -1626,6 +1649,10 @@ const ANSWERED: &[(&str, &str)] = &[
     ("concurrentValuesEqualRecord", "true 0"),
     ("concurrentValuesHoldItself", "true 0y"),
     ("emptyTreeObject", "ClassCastException 0"),
+    ("emptyTreeReplace", "ClassCastException 0"),
+    ("emptyTreeComputeIfPresent", "ClassCastException 0"),
+    ("emptyTreeContainsAll", "ClassCastException 0"),
+    ("emptySkipListContains", "false 0"),
     ("equalsArray", "false 0"),
     ("equalsStaleArrayList", "ConcurrentModificationException 0"),
     ("hashtableKeyEqual", "true 0"),
@@ -1699,8 +1726,8 @@ const ANSWERED: &[(&str, &str)] = &[
 ];
 
 /// Rows the runtime does not answer: a hashed search it cannot run as Java
-/// does, an identity set behind a wrapper, and an empty sorted set asked for
-/// a value that is not `Comparable`.
+/// does, an identity set behind a wrapper, and a queue of the `keySet()` of a map
+/// with its own comparator.
 const UNANSWERED: &[&str] = &[
     "entryOtherHash",
     "entryStoredEquals",
@@ -1708,6 +1735,7 @@ const UNANSWERED: &[&str] = &[
     "unmodifiableShiftingKeys",
     "unmodifiableIdentitySet",
     "simpleEntryFreshValue",
+    "queueOfOrderedKeySet",
 ];
 
 #[test]

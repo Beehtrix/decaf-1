@@ -624,6 +624,20 @@ impl<H: Host> Runtime<'_, H> {
         // `PriorityQueue` and `PriorityBlockingQueue` lend comparators only to
         // their own class, not to each other.
         let same_class = self.priority_queue_class(&source) == Some(owner);
+        // A sorted map's `keySet()` is a `SortedSet` too: its comparator orders
+        // the queue, and the copy of a view does not keep it.
+        if self.host.view_copy_kind(&source_marker).as_deref() == Some("keySet")
+            && let Some(map) = self.host.view_copy_source(&source_marker)
+            && let map = crate::runtime::jar_object::stored_value(&map)
+            && self.is_sorted_collection(&map)
+            && let Some(map) = expect_ref(&map)
+            && self.host.collection_comparator(map).is_some()
+        {
+            self.host.unknown_operand_call(&MethodRef {
+                descriptor: descriptor.into(),
+                ..empty.clone()
+            })?;
+        }
         let lent = if sorted_set || same_class {
             self.host.collection_comparator(&source_marker)
         } else {

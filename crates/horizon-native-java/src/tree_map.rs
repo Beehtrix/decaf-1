@@ -832,8 +832,15 @@ impl<H: Host> Runtime<'_, H> {
         walk: Walk,
     ) -> Result<Option<usize>, NativeError> {
         if tree.root.is_none() {
-            if comparator.is_none() && *key == Value::Ref(None) {
-                return Err(thrown("java/lang/NullPointerException"));
+            if comparator.is_none() {
+                if *key == Value::Ref(None) {
+                    return Err(thrown("java/lang/NullPointerException"));
+                }
+                // `TreeMap.getEntry` casts the key before it looks at the root; a skip
+                // list asks nothing.
+                if !tree.skip && !self.java_instance_of(key, "java/lang/Comparable")? {
+                    self.tree_compare(comparator, key, key)?;
+                }
             }
             return Ok(None);
         }
@@ -1273,21 +1280,6 @@ impl<H: Host> Runtime<'_, H> {
         if tree.tainted {
             // Keys this tree could not place: the host answers, counted.
             return self.host.unknown_operand_call(r).map(|_| None);
-        }
-        // `getEntry` casts the key to `Comparable` before it looks at the root,
-        // so an empty `TreeMap` refuses one that is none. A skip list asks nothing.
-        if !kind.concurrent
-            && tree.root.is_none()
-            && comparator.is_none()
-            && matches!(
-                name,
-                "get" | "getOrDefault" | "containsKey" | "contains" | "remove"
-            )
-            && let [key, ..] = args
-            && *key != Value::Ref(None)
-            && !self.java_instance_of(key, "java/lang/Comparable")?
-        {
-            self.tree_compare(comparator, key, key)?;
         }
         let before = (tree.mod_count, tree.clock);
         let answer = match (map, name, args) {
