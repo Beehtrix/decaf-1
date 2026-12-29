@@ -17,6 +17,17 @@ treeSetAdd=add:x add:y -> [x, y]
 treeMapPut=put:k -> {k=v!}
 hashtablePut=put:k -> {k=v}
 hashtableBoth=putAll put:k -> {k=v}
+weakPutTwelve=put:k985 put:k588 put:k847 put:k313 put:k254 put:k904 put:k434 put:k606 put:k978 put:k748 put:k569 put:k473 -> {k313=v, k606=v, k847=v, k985=v, k569=v, k978=v, k748=v, k254=v, k434=v, k904=v, k473=v, k588=v}
+concurrentSuperTwelve=putAll -> {k606=v, k847=v, k748=v, k904=v, k473=v, k254=v, k985=v, k588=v, k313=v, k434=v, k569=v, k978=v}
+hashtablePutTwelve=put:k985 put:k588 put:k847 put:k313 put:k254 put:k904 put:k434 put:k606 put:k978 put:k748 put:k569 put:k473 -> {k978=v, k254=v, k904=v, k313=v, k606=v, k473=v, k569=v, k434=v, k985=v, k588=v, k748=v, k847=v}
+concurrentPlainPut=-> {k92=v, k62=v, k34=v}
+concurrentSubclassPut=-> {k92=v, k62=v, k34=v}
+concurrentPlainCopy=-> {k34=v, k92=v, k62=v}
+weakPutColliding=put:k985 put:k588 put:k847 put:k313 put:k254 put:k904 put:k434 put:k606 put:k978 put:k748 put:k569 put:k473 put:k317 put:k263 -> {k606=v, k569=v, k904=v, k588=v, k313=v, k847=v, k985=v, k317=v, k978=v, k748=v, k263=v, k254=v, k434=v, k473=v}
+concurrentSuperThree=putAll -> {k34=v, k92=v, k62=v}
+concurrentSuperColliding=putAll -> {k606=v, k847=v, k748=v, k904=v, k473=v, k263=v, k254=v, k985=v, k588=v, k313=v, k434=v, k569=v, k978=v, k317=v}
+concurrentEachThree=-> {k34=v, k92=v, k62=v}
+concurrentSuperTwenty=putAll -> {a=v, b=v, c=v, d=v, e=v, f=v, g=v, h=v, i=v, j=v, k=v, l=v, m=v, n=v, o=v, p=v, q=v, r=v, s=v, t=v}
 treeMapPutSizeAsked=size put:a put:b put:c put:d put:e put:f -> {a=v!, b=v!, c=v!, d=v!, e=v!, f=v!}
 concurrentPutSizeAsked=size putAll:{a=v, b=v, c=v, d=v, e=v, f=v} -> {a=v, b=v, c=v, d=v, e=v, f=v}
 hashtableCopySix=-> {f=v, e=v, d=v, c=v, b=v, a=v}

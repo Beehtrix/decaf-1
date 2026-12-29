@@ -674,6 +674,96 @@ public class Probe {
         return row(() -> new PutAllConcurrent(new Sized(6)));
     }
 
+    static Map<String, String> keys(String names) {
+        Map<String, String> map = new LinkedHashMap<>();
+        for (String name : names.split(" ")) {
+            map.put(name, "v");
+        }
+        return map;
+    }
+
+    static final String COLLIDING =
+            "k985 k588 k847 k313 k254 k904 k434 k606 k978 k748 k569 k473 k317 k263";
+
+    static class SuperConcurrent extends ConcurrentHashMap<String, String> {
+        SuperConcurrent(Map<String, String> source) {
+            super(source);
+        }
+
+        @Override
+        public void putAll(Map<? extends String, ? extends String> source) {
+            hit("putAll");
+            super.putAll(source);
+        }
+    }
+
+    static class EachConcurrent extends ConcurrentHashMap<String, String> {
+        EachConcurrent(Map<String, String> source) {
+            super(source);
+        }
+
+        @Override
+        public void putAll(Map<? extends String, ? extends String> source) {
+            source.forEach(this::put);
+        }
+    }
+
+    public static String weakPutColliding() {
+        return row(() -> new PutWeak(keys(COLLIDING)));
+    }
+
+    public static String concurrentSuperThree() {
+        return row(() -> new SuperConcurrent(keys("k62 k34 k92")));
+    }
+
+    public static String concurrentSuperColliding() {
+        return row(() -> new SuperConcurrent(keys(COLLIDING)));
+    }
+
+    public static String concurrentEachThree() {
+        return row(() -> new EachConcurrent(keys("k62 k34 k92")));
+    }
+
+    public static String concurrentSuperTwenty() {
+        return row(() -> new SuperConcurrent(many(20)));
+    }
+
+    static class OwnConcurrent extends ConcurrentHashMap<String, String> {}
+
+    static String filled(Map<String, String> map) {
+        for (String name : "k62 k34 k92".split(" ")) {
+            map.put(name, "v");
+        }
+        return map.toString();
+    }
+
+    public static String concurrentPlainPut() {
+        return row(() -> filled(new ConcurrentHashMap<>()));
+    }
+
+    public static String concurrentSubclassPut() {
+        return row(() -> filled(new OwnConcurrent()));
+    }
+
+    public static String concurrentPlainCopy() {
+        return row(() -> new ConcurrentHashMap<>(keys("k62 k34 k92")));
+    }
+
+    static final String TWELVE =
+            "k985 k588 k847 k313 k254 k904 k434 k606 k978 k748 k569 k473";
+
+    public static String weakPutTwelve() {
+        return row(() -> new PutWeak(keys(TWELVE)));
+    }
+
+    public static String concurrentSuperTwelve() {
+        return row(() -> new SuperConcurrent(keys(TWELVE)));
+    }
+
+    public static String hashtablePutTwelve() {
+        return row(() -> new PutTable(keys(TWELVE)));
+    }
+
     public static String hashtableBoth() {
         return row(() -> new PutBoth(one()));
     }
