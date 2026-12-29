@@ -3303,10 +3303,14 @@ impl RuntimeMixinIndex {
                 !is_jar_local(target) && is_host_modelled_game_target(target);
             let config_active = config_active_for_target(target);
             // A target the class is actually applied to: the config, side and
-            // plugin gate passed and the mixin's initialiser can run. This is
-            // narrower than the legacy `by_target` probe scan below, which also
-            // keeps jar-local and config-less host-game mixins discoverable.
-            let applied = config_active && !details.unrunnable_initializer;
+            // plugin gate passed. A non-interface-injection Mixin is applied even
+            // when this interpreter cannot run its initialiser (real Mixin merges
+            // it and its game-hook callbacks fire), so only interface-injection
+            // Mixins require a runnable no-arg initialiser. This is narrower than
+            // the legacy `by_target` probe scan below, which also keeps jar-local
+            // and config-less host-game mixins discoverable.
+            let applied =
+                config_active && !(is_interface_injection && details.unrunnable_initializer);
             let (include_in_by_target, include_in_interface_dispatch) = if reg.is_primary {
                 if is_external_host_game_target && is_interface_injection {
                     // Host-game-object interface-injection Mixins are always strictly
