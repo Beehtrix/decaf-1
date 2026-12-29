@@ -1013,6 +1013,12 @@ impl<H: Host> Runtime<'_, H> {
             if seen.len() >= MAX_SUPERCLASS_WALK || !seen.insert(current.clone()) {
                 continue;
             }
+            // Java 25's own interfaces: their superinterfaces have rows too, so
+            // nothing is left open.
+            if let Some(row) = crate::runtime::jdk_interface_methods::interface(&current) {
+                queue.extend(row.superinterfaces.iter().map(|name| (*name).to_owned()));
+                continue;
+            }
             match self.class(&current) {
                 Some(file) => queue.extend(file.interfaces().iter().cloned()),
                 // A JDK interface never extends a type outside the JDK, and

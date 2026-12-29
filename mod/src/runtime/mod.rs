@@ -57,6 +57,7 @@ pub use block_use::{
     InteractionItemContext, InteractionResultValue, MenuCloseOutcome, MenuEffect, OpenMenuEffect,
     PlayerContainer, SwingSource,
 };
+mod blocking_queue;
 mod bootstrap_mixins;
 pub use bootstrap_mixins::{BootstrapUnit, run_bootstrap_injectors};
 mod boxed;
@@ -3453,6 +3454,39 @@ pub trait Host {
 
     fn set_collection_comparator(&mut self, _marker: &str, _comparator: Value) {}
 
+    /// The capacity a bounded queue was built with (`blocking_queue.rs`), by
+    /// marker; `None` when it is not known.
+    fn queue_capacity(&self, _marker: &str) -> Option<i32> {
+        None
+    }
+
+    fn set_queue_capacity(&mut self, _marker: &str, _capacity: i32) {}
+
+    /// How many calls have removed elements from a bounded queue.
+    fn queue_removals(&self, _marker: &str) -> blocking_queue::QueueRemovals {
+        Default::default()
+    }
+
+    /// `behind_head`: the call took an element from behind the head. Called
+    /// after the elements have left.
+    fn note_queue_removal(&mut self, _marker: &str, _behind_head: bool) {}
+
+    /// Link `walker` to the queue `marker`, or unlink it
+    /// (`blocking_queue::QueueState::walkers`).
+    fn set_queue_walker(&mut self, _marker: &str, _walker: &str, _linked: bool) {}
+
+    fn queue_has_walker(&self, _marker: &str) -> bool {
+        false
+    }
+
+    /// Look for reads of the queue `marker` until [`Self::unwatch_queue_reads`].
+    fn watch_queue_reads(&mut self, _marker: &str) {}
+
+    /// Whether the innermost watched queue was read; ends that watch.
+    fn unwatch_queue_reads(&mut self) -> bool {
+        false
+    }
+
     /// The red-black tree of a `TreeMap`/`TreeSet` (`tree_map.rs`), taken
     /// out until [`Self::store_red_black_tree`] puts it back.
     fn take_red_black_tree(&mut self, _marker: &str) -> Option<tree_map::RedBlackTree> {
@@ -3487,6 +3521,11 @@ pub trait Host {
 
     /// How far a host iterator has gone (its next index).
     fn iterator_cursor(&self, _marker: &str) -> Option<usize> {
+        None
+    }
+
+    /// Every element a host iterator was built over, borrowed.
+    fn iterator_snapshot(&self, _marker: &str) -> Option<&[Value]> {
         None
     }
 
@@ -4813,6 +4852,8 @@ pub struct StdHost {
     hash_tables: BTreeMap<String, hash_table::HashTable>,
     /// The comparators priority queues were built with, by marker.
     collection_comparators: BTreeMap<String, Value>,
+    /// A bounded queue's capacity and its count of removals.
+    queue_capacities: BTreeMap<String, blocking_queue::QueueState>,
     /// The red-black trees of tree maps and sets, by marker.
     red_black_trees: BTreeMap<String, tree_map::RedBlackTree>,
     /// The probe layouts of `Set.of`/`Map.of` collections, by marker.
@@ -5281,6 +5322,7 @@ impl StdHost {
             view_sort: None,
             hash_tables: BTreeMap::new(),
             collection_comparators: BTreeMap::new(),
+            queue_capacities: BTreeMap::new(),
             red_black_trees: BTreeMap::new(),
             probe_tables: BTreeMap::new(),
             view_copies: BTreeMap::new(),
@@ -10542,6 +10584,66 @@ impl Host for StdHost {
             .insert(marker.to_owned(), comparator);
     }
 
+    fn queue_capacity(&self, marker: &str) -> Option<i32> {
+        self.queue_capacities
+            .get(marker)
+            .map(|queue| queue.capacity)
+    }
+
+    fn set_queue_capacity(&mut self, marker: &str, capacity: i32) {
+        let state = blocking_queue::QueueState {
+            capacity,
+            ..Default::default()
+        };
+        self.queue_capacities.insert(marker.to_owned(), state);
+    }
+
+    fn queue_removals(&self, marker: &str) -> blocking_queue::QueueRemovals {
+        self.queue_capacities
+            .get(marker)
+            .map(|queue| queue.removals)
+            .unwrap_or_default()
+    }
+
+    fn note_queue_removal(&mut self, marker: &str, behind_head: bool) {
+        let emptied = self
+            .collection_slice(marker)
+            .is_some_and(<[Value]>::is_empty);
+        if let Some(queue) = self.queue_capacities.get_mut(marker) {
+            let removals = &mut queue.removals;
+            removals.all = removals.all.wrapping_add(1);
+            removals.behind_head = removals.behind_head.wrapping_add(u32::from(behind_head));
+            if emptied {
+                queue.walkers.clear();
+            }
+        }
+    }
+
+    fn set_queue_walker(&mut self, marker: &str, walker: &str, linked: bool) {
+        if let Some(queue) = self.queue_capacities.get_mut(marker) {
+            if linked {
+                queue.walkers.insert(walker.to_owned());
+            } else {
+                queue.walkers.remove(walker);
+            }
+        }
+    }
+
+    fn queue_has_walker(&self, marker: &str) -> bool {
+        self.queue_capacities
+            .get(marker)
+            .is_some_and(|queue| !queue.walkers.is_empty())
+    }
+
+    fn watch_queue_reads(&mut self, marker: &str) {
+        let marker = self.direct_collection(marker).unwrap_or(marker).to_owned();
+        self.mutable_collections.watch_reads(&marker);
+    }
+
+    fn unwatch_queue_reads(&mut self) -> bool {
+        self.mutable_collections.unwatch_reads()
+    }
+
     fn take_red_black_tree(&mut self, marker: &str) -> Option<tree_map::RedBlackTree> {
         self.red_black_trees.remove(marker)
     }
@@ -10830,6 +10932,12 @@ impl Host for StdHost {
 
     fn iterator_cursor(&self, marker: &str) -> Option<usize> {
         self.iterators.get(marker).map(|entry| entry.index)
+    }
+
+    fn iterator_snapshot(&self, marker: &str) -> Option<&[Value]> {
+        self.iterators
+            .get(marker)
+            .map(|entry| entry.values.as_slice())
     }
 
     fn empty_iterator(&mut self) -> Value {
@@ -32093,6 +32201,26 @@ impl<H: Host> Runtime<'_, H> {
                 {
                     return Ok(Some(object));
                 }
+                // `ArrayBlockingQueue::new`, `PriorityQueue::new`, with a direct
+                // `new`'s checks of its argument first.
+                if blocking_queue::is_queue_class(&callback.target.owner) {
+                    self.unordered_argument(&callback.target, &values)?;
+                    if let Some(answer) = self
+                        .mod_count_before(&callback.target, 0xb7, Some(&object), &values)?
+                        .and_then(|token| token.answer)
+                    {
+                        return Ok(Some(answer));
+                    }
+                }
+                if self
+                    .invoke_blocking_queue(&callback.target, 0xb7, Some(&object), &values)?
+                    .is_some()
+                    || self
+                        .invoke_priority_queue(&callback.target, 0xb7, Some(&object), &values)?
+                        .is_some()
+                {
+                    return Ok(Some(object));
+                }
                 // `StringBuilder::new`: the interpreter's own builder, as `new`
                 // and `<init>` make it (`jdk_string_builder.rs`).
                 let builder =
@@ -32230,6 +32358,21 @@ impl<H: Host> Runtime<'_, H> {
             if host_iterator::marker(&receiver).is_some()
                 || stream_pipeline::stream_iterator::is_handle(&receiver)
             {
+                return self
+                    .call_virtual(
+                        jdk_call::Site::Interface,
+                        &callback.target.owner,
+                        &callback.target.name,
+                        &callback.target.descriptor,
+                        &receiver,
+                        &rest,
+                    )
+                    .map(Some);
+            }
+            // `queue::poll`, `list.forEach(queue::add)`: capacity, order and
+            // exceptions are the queue models' (`blocking_queue.rs`,
+            // `priority_queue.rs`), as for a direct call.
+            if self.is_modelled_queue(&receiver) {
                 return self
                     .call_virtual(
                         jdk_call::Site::Interface,
@@ -33454,6 +33597,9 @@ impl<H: Host> Runtime<'_, H> {
                 // A JDK interface the jar names (`implements List`): Java 25's
                 // table knows its superinterfaces (`Collection`, #242).
                 return true;
+            } else if let Some(row) = crate::runtime::jdk_interface_methods::interface(&current) {
+                // An interface of Java 25 outside that table (`Delayed`).
+                queue.extend(row.superinterfaces.iter().map(|name| (*name).to_owned()));
             }
         }
         false
@@ -44406,6 +44552,9 @@ impl<H: Host> Runtime<'_, H> {
         {
             dispatched = Some(value);
         }
+        if dispatched.is_none() {
+            self.note_unseen_queue_walk(&r, receiver.as_ref(), &args);
+        }
         if dispatched.is_none()
             && let Some(value) = invoke_or_catch!(
                 at,
@@ -44418,6 +44567,14 @@ impl<H: Host> Runtime<'_, H> {
                     class,
                     method
                 )
+            )
+        {
+            dispatched = Some(value);
+        }
+        if dispatched.is_none()
+            && let Some(value) = invoke_or_catch!(
+                at,
+                self.invoke_blocking_queue(&r, op, receiver.as_ref(), &args)
             )
         {
             dispatched = Some(value);
