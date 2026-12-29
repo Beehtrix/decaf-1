@@ -305,13 +305,33 @@ const CALLBACKS: &[(&str, &[&str])] = &[
     ("removeAll", &["iterator", "remove", "contains", "size"]),
     ("retainAll", &["iterator", "remove", "contains"]),
     ("toArray", &["iterator", "size"]),
-    ("forEach", &["iterator"]),
+    // `LinkedList.iterator()` is `listIterator()`.
+    ("forEach", &["iterator", "listIterator"]),
     ("put", &["removeEldestEntry"]),
     ("putAll", &["removeEldestEntry"]),
     ("putIfAbsent", &["removeEldestEntry"]),
     ("merge", &["removeEldestEntry"]),
     ("compute", &["removeEldestEntry"]),
     ("computeIfAbsent", &["removeEldestEntry"]),
+];
+
+/// The concrete JDK collections that declare their own `forEach` over their
+/// storage, so a subclass's `iterator()` does not change it. Every other one
+/// inherits `Iterable.forEach` (read on JDK 25 with `Class.getMethod`).
+const OWN_FOR_EACH: &[&str] = &[
+    "java/util/ArrayList",
+    "java/util/Vector",
+    "java/util/Stack",
+    "java/util/ArrayDeque",
+    "java/util/PriorityQueue",
+    "java/util/concurrent/ArrayBlockingQueue",
+    "java/util/concurrent/ConcurrentLinkedDeque",
+    "java/util/concurrent/ConcurrentLinkedQueue",
+    "java/util/concurrent/CopyOnWriteArrayList",
+    "java/util/concurrent/CopyOnWriteArraySet",
+    "java/util/concurrent/LinkedBlockingDeque",
+    "java/util/concurrent/LinkedBlockingQueue",
+    "java/util/concurrent/PriorityBlockingQueue",
 ];
 
 /// The methods a model reads a collection argument through: a jar subclass
@@ -747,6 +767,9 @@ impl<H: Host> Runtime<'_, H> {
         receiver: &Value,
     ) -> Option<MethodRef> {
         let (base, hooks) = self.concrete_subclass_hooks(receiver)?;
+        if r.name == "forEach" && OWN_FOR_EACH.contains(&base.as_str()) {
+            return None;
+        }
         let calls = CALLBACKS
             .iter()
             .find(|(member, _)| *member == r.name)

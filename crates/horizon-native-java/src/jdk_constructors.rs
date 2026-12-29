@@ -1208,7 +1208,11 @@ impl<H: Host> Runtime<'_, H> {
             .find(|fill| called(fill.owner, fill.descriptor))
         {
             for method in [Some(fill.all), fill.each].into_iter().flatten() {
-                if self.overrides(&r.owner, method, receiver)? {
+                // `ArrayDeque`'s copy is its source's own `forEach`: what a
+                // program's source hands over is not what the host stores of it.
+                if (method == ADD_LAST && self.is_program_object(&args[0]))
+                    || self.overrides(&r.owner, method, receiver)?
+                {
                     through = Some((fill, method));
                     break;
                 }
@@ -1416,10 +1420,29 @@ impl<H: Host> Runtime<'_, H> {
         }))
     }
 
-    /// Whether a jar's `ArrayDeque` fills itself through its own `addLast`.
-    pub(crate) fn fills_through_add_last(&self, deque: &Value) -> bool {
-        self.overrides("java/util/ArrayDeque", ADD_LAST, deque)
-            .unwrap_or(false)
+    /// `source.size()`, a program's override included.
+    fn copy_source_size(&mut self, source: &Value) -> Result<i32, NativeError> {
+        let size = self.call_virtual(
+            Site::Interface,
+            "java/util/Collection",
+            "size",
+            "()I",
+            source,
+            &[],
+        )?;
+        match size {
+            Value::Int(size) => Ok(size),
+            _ => Err(NativeError::Metadata("size() gave no int".into())),
+        }
+    }
+
+    /// Whether `ArrayDeque(source)` runs the JDK's body, not the host's copy:
+    /// the deque overrides `addLast`, or a program object is the source.
+    pub(crate) fn fills_through_add_last(&self, deque: &Value, source: &Value) -> bool {
+        self.is_program_object(source)
+            || self
+                .overrides("java/util/ArrayDeque", ADD_LAST, deque)
+                .unwrap_or(false)
     }
 
     /// Whether `TreeSet(Collection)`/`TreeMap(Map)` copies `source` as it
@@ -1459,7 +1482,7 @@ impl<H: Host> Runtime<'_, H> {
     }
 
     /// The object empty, then what the JDK's body runs from `method`, the
-    /// first call a jar overrides.
+    /// first call a jar overrides (`addLast`: also for a program's source).
     fn fill_through(
         &mut self,
         r: &MethodRef,
@@ -1469,16 +1492,20 @@ impl<H: Host> Runtime<'_, H> {
     ) -> Result<Option<Value>, NativeError> {
         let owner = r.owner.as_str();
         let null = *source == Value::Ref(None);
-        if !null && self.host_collection_kind(source).is_none() {
+        // `ArrayDeque` only asks its source for `size` and `forEach`, which
+        // run on a program object of any shape.
+        let runs_source = method == ADD_LAST && self.is_program_object(source);
+        if !null && !runs_source && self.host_collection_kind(source).is_none() {
             // A source that may hold no elements the host knows.
             return self.count_and_continue(r);
         }
         if matches!(owner, "java/util/HashSet" | "java/util/LinkedHashSet") {
-            let size = self.collection_elements(source)?.len();
-            let capacity = hash_table::capacity_for(size.max(12)).min(i64::from(i32::MAX)) as i32;
+            let size = self.copy_source_size(source)?;
+            let size = usize::try_from(size).unwrap_or(0).max(12);
+            let capacity = hash_table::capacity_for(size).min(i64::from(i32::MAX)) as i32;
             self.call_constructor(owner, "(I)V", receiver, &[Value::Int(capacity)])?;
         } else if method == ADD_LAST {
-            let size = self.collection_elements(source)?.len() as i32;
+            let size = self.copy_source_size(source)?;
             self.call_constructor(owner, "(I)V", receiver, &[Value::Int(size)])?;
         } else if owner == "java/util/TreeSet" && r.descriptor == SORTED_SET {
             // `this(s.comparator())`.
@@ -1498,17 +1525,29 @@ impl<H: Host> Runtime<'_, H> {
             ADD => self.add_each(owner, receiver, source)?,
             PUT => self.put_all_each(owner, receiver, source)?,
             ADD_LAST => {
-                for element in self.collection_elements(source)? {
-                    self.call_virtual(
-                        Site::Virtual,
-                        owner,
-                        method.0,
-                        method.1,
-                        receiver,
-                        &[element],
-                    )?;
-                }
-                Value::Void
+                // `c.forEach(this::addLast)`.
+                let add_last = crate::callback_marker::lambda(
+                    "java/util/ArrayDeque#<init>",
+                    0,
+                    "java/util/function/Consumer",
+                    Some(MethodRef {
+                        owner: owner.to_owned(),
+                        name: method.0.to_owned(),
+                        descriptor: method.1.to_owned(),
+                    }),
+                    // `invokevirtual`.
+                    Some(5),
+                    vec![receiver.clone()],
+                    true,
+                );
+                self.call_virtual(
+                    Site::Interface,
+                    "java/lang/Iterable",
+                    "forEach",
+                    "(Ljava/util/function/Consumer;)V",
+                    source,
+                    &[add_last],
+                )?
             }
             ADD_ALL_AT => self.call_virtual(
                 Site::Virtual,

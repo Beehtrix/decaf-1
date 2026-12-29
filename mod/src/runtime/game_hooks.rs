@@ -2054,6 +2054,10 @@ impl<H: Host> Host for GameHookHost<'_, H> {
         self.inner.record_throwable_cause(marker, cause);
     }
 
+    fn recorded_throwable_cause(&self, marker: &str) -> Option<Value> {
+        self.inner.recorded_throwable_cause(marker)
+    }
+
     fn record_wrapped_cause(&mut self, class: &str, message: Option<&str>, cause: Value) {
         self.inner.record_wrapped_cause(class, message, cause);
     }

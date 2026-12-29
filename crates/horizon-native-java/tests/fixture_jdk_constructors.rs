@@ -96,6 +96,33 @@ const COUNTED: &[(&str, &[&str])] = &[
             "java/util/Hashtable#size()I",
         ],
     ),
+    (
+        "lastLinkedShowing",
+        &["java/util/LinkedList#forEach(Ljava/util/function/Consumer;)V"],
+    ),
+    (
+        "plainLinkedShowing",
+        &["java/util/LinkedList#forEach(Ljava/util/function/Consumer;)V"],
+    ),
+    (
+        "lastLinkedListing",
+        &["java/util/LinkedList#forEach(Ljava/util/function/Consumer;)V"],
+    ),
+    (
+        "plainLinkedListing",
+        &["java/util/LinkedList#forEach(Ljava/util/function/Consumer;)V"],
+    ),
+    (
+        "lastViewShowing",
+        &["java/util/Collections#unmodifiableList(Ljava/util/List;)Ljava/util/List;"],
+    ),
+    (
+        "setAddAllMeasured",
+        &[
+            "java/lang/String#valueOf(Ljava/lang/Object;)Ljava/lang/String;",
+            "java/util/LinkedHashSet#addAll(Ljava/util/Collection;)Z",
+        ],
+    ),
 ];
 
 #[test]

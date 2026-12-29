@@ -10,8 +10,10 @@ import java.nio.file.FileSystemException;
 import java.nio.file.NoSuchFileException;
 import java.util.*;
 import java.util.concurrent.*;
+import java.util.function.Consumer;
 import java.util.function.Function;
 import java.util.function.IntFunction;
+import java.util.function.Supplier;
 
 /** What JDK constructors check, record and call before the object is ready. */
 @SuppressWarnings({"unchecked", "rawtypes", "serial"})
@@ -1076,6 +1078,367 @@ public class Probe {
             deque.addLast("x");
             return deque;
         });
+    }
+
+    // A copy reads its source the way the JDK's body does, through the source's overrides.
+
+    /** Stores `a` and `null`; `forEach` and `iterator` show `only`. */
+    static class Showing extends ArrayList<String> {
+        Showing() {
+            add("a");
+            add(null);
+        }
+
+        @Override
+        public void forEach(Consumer<? super String> action) {
+            hit("forEach");
+            action.accept("only");
+        }
+
+        @Override
+        public Iterator<String> iterator() {
+            hit("iterator");
+            return List.of("only").iterator();
+        }
+    }
+
+    static class EachOnly extends ArrayList<String> {
+        EachOnly() {
+            add("a");
+        }
+
+        @Override
+        public void forEach(Consumer<? super String> action) {
+            hit("forEach");
+            action.accept("x");
+            action.accept("y");
+        }
+    }
+
+    static class EachNull extends ArrayList<String> {
+        EachNull() {
+            add("a");
+        }
+
+        @Override
+        public void forEach(Consumer<? super String> action) {
+            hit("forEach");
+            action.accept("x");
+            action.accept(null);
+        }
+    }
+
+    /** `ArrayList.forEach` reads the storage, so only `iterator` callers see `z`. */
+    static class IteratorOnly extends ArrayList<String> {
+        IteratorOnly() {
+            add("a");
+        }
+
+        @Override
+        public Iterator<String> iterator() {
+            hit("iterator");
+            return List.of("z").iterator();
+        }
+    }
+
+    /** `LinkedList` inherits `Iterable.forEach`, which asks `iterator`. */
+    static class LinkedShowing extends LinkedList<String> {
+        LinkedShowing() {
+            add("a");
+        }
+
+        @Override
+        public Iterator<String> iterator() {
+            hit("iterator");
+            return List.of("z").iterator();
+        }
+    }
+
+    static class Measured extends ArrayList<String> {
+        Measured() {
+            add("b");
+            add("a");
+        }
+
+        @Override
+        public int size() {
+            hit("size");
+            return super.size();
+        }
+    }
+
+    static class Own extends AbstractCollection<String> {
+        @Override
+        public Iterator<String> iterator() {
+            hit("iterator");
+            return List.of("o", "p").iterator();
+        }
+
+        @Override
+        public int size() {
+            hit("size");
+            return 2;
+        }
+    }
+
+    static class AddingSet extends HashSet<String> {
+        AddingSet(Collection<String> source) {
+            super(source);
+        }
+
+        @Override
+        public boolean add(String element) {
+            hit("add:" + element);
+            return super.add(element);
+        }
+    }
+
+    static class WholeSet extends LinkedHashSet<String> {
+        WholeSet(Collection<String> source) {
+            super(source);
+        }
+
+        @Override
+        public boolean addAll(Collection<? extends String> source) {
+            hit("addAll");
+            return super.addAll(source);
+        }
+    }
+
+    static String grown(Deque<String> deque) {
+        deque.addFirst("first");
+        deque.addLast("last");
+        return deque + " " + deque.size();
+    }
+
+    public static String lastShowing() {
+        return row(() -> new LastDeque(new Showing()));
+    }
+
+    public static String plainShowing() {
+        return row(() -> grown(new ArrayDeque<>(new Showing())));
+    }
+
+    public static String lastEachOnly() {
+        return row(() -> grown(new LastDeque(new EachOnly())));
+    }
+
+    public static String plainEachOnly() {
+        return row(() -> new ArrayDeque<>(new EachOnly()));
+    }
+
+    public static String lastEachNull() {
+        return row(() -> new LastDeque(new EachNull()));
+    }
+
+    public static String plainEachNull() {
+        return row(() -> new ArrayDeque<>(new EachNull()));
+    }
+
+    public static String lastIteratorOnly() {
+        return row(() -> new LastDeque(new IteratorOnly()));
+    }
+
+    public static String plainIteratorOnly() {
+        return row(() -> new ArrayDeque<>(new IteratorOnly()));
+    }
+
+    public static String lastLinkedShowing() {
+        return row(() -> new LastDeque(new LinkedShowing()));
+    }
+
+    public static String plainLinkedShowing() {
+        return row(() -> new ArrayDeque<>(new LinkedShowing()));
+    }
+
+    public static String lastMeasured() {
+        return row(() -> new LastDeque(new Measured()));
+    }
+
+    public static String plainMeasured() {
+        return row(() -> new ArrayDeque<>(new Measured()));
+    }
+
+    public static String lastOwn() {
+        return row(() -> new LastDeque(new Own()));
+    }
+
+    public static String plainOwn() {
+        return row(() -> grown(new ArrayDeque<>(new Own())));
+    }
+
+    public static String referenceShowing() {
+        Function<Collection<String>, Deque<String>> make = ArrayDeque::new;
+        return row(() -> make.apply(new Showing()));
+    }
+
+    public static String setAddMeasured() {
+        return row(() -> new AddingSet(new Measured()));
+    }
+
+    public static String setAddAllMeasured() {
+        return row(() -> new WholeSet(new Measured()));
+    }
+
+    /** `LinkedList.iterator()` is `listIterator()`, so this changes `forEach` too. */
+    static class LinkedListing extends LinkedList<String> {
+        LinkedListing() {
+            add("a");
+        }
+
+        @Override
+        public ListIterator<String> listIterator(int index) {
+            hit("listIterator");
+            return new ArrayList<>(List.of("z")).listIterator();
+        }
+    }
+
+    /** `Vector.forEach` reads the storage, as `ArrayList`'s does. */
+    static class VectorIterator extends Vector<String> {
+        VectorIterator() {
+            add("a");
+        }
+
+        @Override
+        public Iterator<String> iterator() {
+            hit("iterator");
+            return List.of("z").iterator();
+        }
+    }
+
+    static class Unchanged extends ArrayList<String> {
+        Unchanged() {
+            add("b");
+            add("a");
+        }
+    }
+
+    public static String lastLinkedListing() {
+        return row(() -> new LastDeque(new LinkedListing()));
+    }
+
+    public static String plainLinkedListing() {
+        return row(() -> new ArrayDeque<>(new LinkedListing()));
+    }
+
+    public static String lastVectorIterator() {
+        return row(() -> new LastDeque(new VectorIterator()));
+    }
+
+    public static String plainVectorIterator() {
+        return row(() -> new ArrayDeque<>(new VectorIterator()));
+    }
+
+    public static String lastUnchanged() {
+        return row(() -> new LastDeque(new Unchanged()));
+    }
+
+    public static String plainUnchanged() {
+        return row(() -> grown(new ArrayDeque<>(new Unchanged())));
+    }
+
+    public static String lastViewShowing() {
+        return row(() -> new LastDeque(Collections.unmodifiableList(new Showing())));
+    }
+
+    public static String setAddShowing() {
+        return row(() -> new AddingSet(new IteratorOnly()));
+    }
+
+    static <C extends Collection<String>> C filled(C made) {
+        made.add("b");
+        made.add("a");
+        made.add("c");
+        return made;
+    }
+
+    // No `row` around each copy: a test thread nests only a few jar frames.
+    static String copies(List<Supplier<Collection<String>>> sources) {
+        log.setLength(0);
+        StringBuilder all = new StringBuilder();
+        for (Supplier<Collection<String>> source : sources) {
+            all.append(new LastDeque(source.get()));
+        }
+        return log + "-> " + all;
+    }
+
+    static Map<String, String> sorted() {
+        Map<String, String> map = new TreeMap<>();
+        map.put("b", "2");
+        map.put("a", "1");
+        return map;
+    }
+
+    public static String lastFromLists() {
+        return copies(List.of(
+                () -> filled(new ArrayList<>()),
+                () -> filled(new LinkedList<>()),
+                () -> filled(new Vector<>()),
+                () -> filled(new Stack<>()),
+                () -> filled(new CopyOnWriteArrayList<>()),
+                () -> List.of("b", "a"),
+                () -> Arrays.asList("b", "a"),
+                () -> filled(new ArrayList<>()).subList(1, 3),
+                () -> Collections.emptyList(),
+                () -> Collections.singletonList("s")));
+    }
+
+    public static String lastFromQueuesAndSorted() {
+        return copies(List.of(
+                () -> filled(new ArrayDeque<>()),
+                () -> filled(new PriorityQueue<>()),
+                () -> filled(new ConcurrentLinkedQueue<>()),
+                () -> filled(new LinkedBlockingQueue<>()),
+                () -> filled(new ArrayBlockingQueue<>(3)),
+                () -> filled(new TreeSet<>()),
+                () -> filled(new LinkedHashSet<>()),
+                () -> sorted().keySet(),
+                () -> sorted().values()));
+    }
+
+    static class Plain extends LinkedList<String> {}
+
+    static class PlainTree extends TreeSet<String> {}
+
+    static class PlainQueue extends ArrayDeque<String> {}
+
+    static class Indexed extends AbstractList<String> {
+        @Override
+        public String get(int index) {
+            hit("get");
+            return "i" + index;
+        }
+
+        @Override
+        public int size() {
+            return 2;
+        }
+    }
+
+    public static String lastFromSubclasses() {
+        return copies(List.of(
+                () -> filled(new Plain()),
+                () -> filled(new PlainTree()),
+                () -> filled(new PlainQueue()),
+                () -> new Indexed()));
+    }
+
+    public static String plainFromSubclasses() {
+        return row(() -> "" + new ArrayDeque<>(filled(new Plain()))
+                + new ArrayDeque<>(filled(new PlainTree()))
+                + new ArrayDeque<>(filled(new PlainQueue()))
+                + new ArrayDeque<>(new Indexed()));
+    }
+
+    static class Closing extends ArrayList<String> {
+        @Override
+        public void forEach(Consumer<? super String> action) {
+            throw new IllegalStateException("closed");
+        }
+    }
+
+    public static String plainRefusing() {
+        return row(() -> new ArrayDeque<String>(new Closing()));
     }
 
     public static void main(String[] args) throws Exception {
