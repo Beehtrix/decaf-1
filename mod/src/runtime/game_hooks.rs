@@ -506,6 +506,8 @@ impl GameHookContext {
 pub struct GameHookState {
     fields: BTreeMap<String, Value>,
     arrays: BTreeMap<String, crate::runtime::array_data::ArrayData>,
+    /// The runtime's `heap_flags`: the arrays above may carry taint.
+    heap_flags: u8,
     next_object: usize,
     next_array: usize,
     /// `mixin class|marker` for every object a Mixin class's constructor ran on.
@@ -1327,6 +1329,10 @@ impl<H: Host> Host for GameHookHost<'_, H> {
 
     fn unknown_operand_call(&mut self, r: &MethodRef) -> Result<Value, NativeError> {
         self.inner.unknown_operand_call(r)
+    }
+
+    fn refused_call(&mut self, r: &MethodRef) -> Result<Value, NativeError> {
+        self.inner.refused_call(r)
     }
 
     fn modelled_to_string(&mut self, value: &Value) -> Option<String> {
@@ -2157,6 +2163,10 @@ impl<H: Host> Host for GameHookHost<'_, H> {
         self.inner.throwable_suppressed(marker)
     }
 
+    fn throwable_links(&self, marker: &str) -> Vec<Value> {
+        self.inner.throwable_links(marker)
+    }
+
     fn record_throwable_suppressed(&mut self, marker: &str, value: Value) {
         self.inner.record_throwable_suppressed(marker, value);
     }
@@ -2710,7 +2720,7 @@ impl NativeJar {
                 next_frame_id: 0,
                 shape_extraction: None,
                 check_shape_probes: false,
-                heap_flags: 0,
+                heap_flags: state.heap_flags,
                 budget,
                 unknown_value_markers,
             };
@@ -2882,6 +2892,7 @@ impl NativeJar {
                 runtime.persist_io_state()?;
                 state.fields = std::mem::take(&mut runtime.fields);
                 state.arrays = std::mem::take(&mut runtime.arrays);
+                state.heap_flags = runtime.heap_flags;
             } else {
                 // Game objects' fields stay with `state` and are also mirrored back
                 // to the resident host heap so event listeners and menu callbacks

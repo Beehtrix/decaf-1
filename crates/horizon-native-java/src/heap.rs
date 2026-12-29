@@ -1089,8 +1089,8 @@ fn heap_bytes(heap: &JavaHeap, host: &StdHost) -> usize {
             // A `byte[]` takes a byte per element (`array_data.rs`); a reference array its values.
             heap.arrays.iter().map(|(key, array)| {
                 key.len()
-                    + match array.bytes() {
-                        Some(bytes) => bytes.len(),
+                    + match array.byte_len() {
+                        Some(length) => length,
                         None => values(array.references()),
                     }
             }),

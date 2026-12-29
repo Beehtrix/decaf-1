@@ -524,6 +524,38 @@ fn parse_handle(json: &str) -> Result<Handle, NativeError> {
     Handle::from_json(&json, 0)
 }
 
+/// The values the handle `json` was bound to (`bindTo`, `insertArguments`),
+/// in any of its parts: what a holder of the handle can get at. `None` for a
+/// handle that cannot be read.
+pub(super) fn bound_values(json: &str) -> Option<Vec<Value>> {
+    let mut values = Vec::new();
+    let mut pending = vec![parse_handle(json).ok()?];
+    while let Some(handle) = pending.pop() {
+        match handle {
+            Handle::Insert {
+                target,
+                values: bound,
+                ..
+            } => {
+                values.extend(bound);
+                pending.push(*target);
+            }
+            Handle::Drop { target, .. }
+            | Handle::AsType { target, .. }
+            | Handle::LambdaFactory {
+                implementation: target,
+                ..
+            } => pending.push(*target),
+            Handle::FilterReturn { target, filter } => pending.extend([*target, *filter]),
+            Handle::Catch {
+                target, handler, ..
+            } => pending.extend([*target, *handler]),
+            Handle::Direct { .. } | Handle::Invoker { .. } => {}
+        }
+    }
+    Some(values)
+}
+
 /// A direct handle on a member, for `jdk_reflect_proxy.rs`'s `unreflect`,
 /// `findStatic`, `findVirtual` and `findConstructor` over jar classes: `kind`
 /// is `static`, `virtual`, `special` or `new`.

@@ -79,10 +79,8 @@ fn illegal_argument(message: &str) -> NativeError {
 
 /// A `byte[]` argument's bytes; `None` when it is not a byte array this runtime holds.
 fn bytes_of<H: Host>(rt: &Runtime<'_, H>, value: &Value) -> Option<Vec<u8>> {
-    match rt.array_data(value).ok()? {
-        ArrayData::Byte(bytes) => Some(bytes.iter().map(|byte| *byte as u8).collect()),
-        ArrayData::Ref(_) => None,
-    }
+    let bytes = rt.array_data(value).ok()?.bytes()?;
+    Some(bytes.iter().map(|byte| *byte as u8).collect())
 }
 
 fn byte_array<H: Host>(rt: &mut Runtime<'_, H>, bytes: Vec<u8>) -> Value {
@@ -289,7 +287,7 @@ fn invoke_encoder<H: Host>(
             let Ok(target) = rt.array_data(destination) else {
                 return Ok(None);
             };
-            let Some(capacity) = target.bytes().map(<[i8]>::len) else {
+            let Some(capacity) = target.byte_len() else {
                 return Ok(None);
             };
             let encoded = codec::encode(&config, &bytes);

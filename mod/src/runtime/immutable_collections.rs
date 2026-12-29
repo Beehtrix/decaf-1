@@ -384,12 +384,18 @@ impl<H: Host> Runtime<'_, H> {
                 || matches!(collection, Value::Host(handle) if handle.kind() == HostKind::GuavaMultimap))
             && !expect_ref(collection)
                 .is_some_and(|marker| self.host.collection_contents_fixed(marker))
+            && !crate::runtime::host_array::array_key(collection)
+                .is_some_and(|key| self.is_unreachable_static_array(key))
         {
             return true;
         }
         if has_marked
             && Self::uncertain_key(collection).is_some_and(|key| self.fields.contains_key(&key))
         {
+            return true;
+        }
+        // A view of an array an opaque callee may have written (`tainted_arrays.rs`).
+        if has_marked && self.views_tainted_array(collection) {
             return true;
         }
         if has_host_marked
@@ -527,6 +533,14 @@ impl<H: Host> Runtime<'_, H> {
         // `UnmodifiableEntry.setValue` always throws `UnsupportedOperationException`
         // regardless of backing-map contents.
         if r.name == "setValue" && self.host.unwrapped_view_entry(value).is_some() {
+            return None;
+        }
+        // An `Arrays.asList` view cannot change length, and its `set` stores one
+        // element whatever the others hold.
+        if matches!(r.name.as_str(), "size" | "isEmpty" | "set")
+            && crate::runtime::expect_ref(value)
+                .is_some_and(|marker| self.host.array_view_of(marker).is_some())
+        {
             return None;
         }
         if self.collection_uncertain(value) {

@@ -52,7 +52,10 @@
 //! [`NativeJar::requirement_level`] classifies it for the tree the clients get,
 //! and the game evaluates it again with the real source before running.
 
-use std::{collections::BTreeMap, sync::Arc};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    sync::Arc,
+};
 
 use crate::{
     ExecutionBudget, MethodRef, NativeError, NativeJar, StdHost, Value, arg_count, boolean_value,
@@ -652,6 +655,42 @@ impl BrigadierState {
         }
         self.nodes.push(node);
         Ok(self.nodes.len() - 1)
+    }
+
+    /// Whether `value` is an argument type, a permission, or a node whose whole
+    /// subtree has no command, suggestions or predicate of the jar's.
+    pub(crate) fn is_plain(&self, value: &Value) -> bool {
+        // An argument type this host does not model may be a class of the jar's.
+        let modelled = |kind: &ArgumentKind| !matches!(kind, ArgumentKind::Unmodelled(_));
+        if let Some(id) = handles::argument_type_id(value) {
+            return self.arguments.get(id).is_some_and(modelled);
+        }
+        if handles::permission_of(value).is_some() {
+            return true;
+        }
+        let Some(node) = handles::node_id(value) else {
+            return false;
+        };
+        let mut seen = BTreeSet::new();
+        let mut pending = vec![node];
+        while let Some(id) = pending.pop() {
+            if !seen.insert(id) {
+                continue;
+            }
+            let Some(node) = self.nodes.get(id) else {
+                return false;
+            };
+            if node.command.is_some()
+                || node.suggests.is_some()
+                || node.modifier
+                || matches!(node.requirement, Some(Requirement::Predicate(_)))
+                || matches!(&node.kind, NodeKind::Argument { kind, .. } if !modelled(kind))
+            {
+                return false;
+            }
+            pending.extend(node.children.iter().chain(&node.redirect));
+        }
+        true
     }
 
     /// The handle on node `id` (its kind and name in the key).
@@ -2690,6 +2729,30 @@ mod tests {
                 kind: ArgumentKind::Unmodelled("example/ColourArgument".into())
             }
         );
+    }
+
+    #[test]
+    fn a_node_is_plain_until_its_subtree_holds_something_of_the_jar() {
+        let mut state = BrigadierState::default();
+        let push = |state: &mut BrigadierState, kind| state.push_node(TreeNode::new(kind)).unwrap();
+        let leaf = push(&mut state, NodeKind::Literal("leaf".into()));
+        let parent = push(&mut state, NodeKind::Literal("parent".into()));
+        let foreign = push(
+            &mut state,
+            NodeKind::Argument {
+                name: "a".into(),
+                kind: ArgumentKind::Unmodelled("example/ColourArgument".into()),
+            },
+        );
+        state.nodes[parent].children.push(leaf);
+        // A redirect may lead back: the walk ends.
+        state.nodes[leaf].redirect = Some(parent);
+        let plain = |state: &BrigadierState, id| state.is_plain(&state.node_value(id));
+        assert!(plain(&state, parent) && plain(&state, leaf));
+        assert!(!plain(&state, foreign));
+        state.nodes[leaf].command = Some(Value::Ref(None));
+        assert!(!plain(&state, parent) && !plain(&state, leaf));
+        assert!(!state.is_plain(&Value::Int(1)));
     }
 
     #[test]
