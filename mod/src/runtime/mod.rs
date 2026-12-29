@@ -32423,6 +32423,16 @@ impl<H: Host> Runtime<'_, H> {
                 if self
                     .guard_operands(&callback.target, Some(&object), &values, true)?
                     .is_some()
+                    // A source an omitted call may have changed is counted before any
+                    // model reads it, as `new` counts it.
+                    || self
+                        .count_if_uncertain_identity_operand(
+                            &callback.target,
+                            0xb7,
+                            Some(&object),
+                            &values,
+                        )?
+                        .is_some()
                 {
                     return Ok(Some(object));
                 }

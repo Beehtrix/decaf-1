@@ -1,0 +1,116 @@
+arrayListNewPlain=[b, a]
+arrayListNewCleared=[]
+arrayListRefPlain=[b, a]
+arrayListRefCleared=[]
+linkedListNewPlain=[b, a]
+linkedListNewCleared=[]
+linkedListRefPlain=[b, a]
+linkedListRefCleared=[]
+vectorNewPlain=[b, a]
+vectorNewCleared=[]
+vectorRefPlain=[b, a]
+vectorRefCleared=[]
+copyOnWriteListNewPlain=[b, a]
+copyOnWriteListNewCleared=[]
+copyOnWriteListRefPlain=[b, a]
+copyOnWriteListRefCleared=[]
+copyOnWriteSetNewPlain=[b, a]
+copyOnWriteSetNewCleared=[]
+copyOnWriteSetRefPlain=[b, a]
+copyOnWriteSetRefCleared=[]
+hashSetNewPlain=[a, b]
+hashSetNewCleared=[]
+hashSetRefPlain=[a, b]
+hashSetRefCleared=[]
+linkedHashSetNewPlain=[b, a]
+linkedHashSetNewCleared=[]
+linkedHashSetRefPlain=[b, a]
+linkedHashSetRefCleared=[]
+treeSetNewPlain=[a, b]
+treeSetNewCleared=[]
+treeSetRefPlain=[a, b]
+treeSetRefCleared=[]
+treeSetSortedNewPlain=[a, b]
+treeSetSortedNewCleared=[]
+treeSetSortedRefPlain=[a, b]
+treeSetSortedRefCleared=[]
+skipSetNewPlain=[a, b]
+skipSetNewCleared=[]
+skipSetRefPlain=[a, b]
+skipSetRefCleared=[]
+skipSetSortedNewPlain=[a, b]
+skipSetSortedNewCleared=[]
+skipSetSortedRefPlain=[a, b]
+skipSetSortedRefCleared=[]
+arrayDequeNewPlain=[b, a]
+arrayDequeNewCleared=[]
+arrayDequeRefPlain=[b, a]
+arrayDequeRefCleared=[]
+linkedDequeNewPlain=[b, a]
+linkedDequeNewCleared=[]
+linkedDequeRefPlain=[b, a]
+linkedDequeRefCleared=[]
+linkedQueueNewPlain=[b, a]
+linkedQueueNewCleared=[]
+linkedQueueRefPlain=[b, a]
+linkedQueueRefCleared=[]
+blockingQueueNewPlain=[b, a]
+blockingQueueNewCleared=[]
+blockingQueueRefPlain=[b, a]
+blockingQueueRefCleared=[]
+blockingDequeNewPlain=[b, a]
+blockingDequeNewCleared=[]
+blockingDequeRefPlain=[b, a]
+blockingDequeRefCleared=[]
+priorityQueueNewPlain=[a, b]
+priorityQueueNewCleared=[]
+priorityQueueRefPlain=[a, b]
+priorityQueueRefCleared=[]
+priorityQueueSortedNewPlain=[a, b]
+priorityQueueSortedNewCleared=[]
+priorityQueueSortedRefPlain=[a, b]
+priorityQueueSortedRefCleared=[]
+priorityBlockingNewPlain=[a, b]
+priorityBlockingNewCleared=[]
+priorityBlockingRefPlain=[a, b]
+priorityBlockingRefCleared=[]
+hashMapNewPlain={a=1, b=2}
+hashMapNewCleared={}
+hashMapRefPlain={a=1, b=2}
+hashMapRefCleared={}
+linkedHashMapNewPlain={a=1, b=2}
+linkedHashMapNewCleared={}
+linkedHashMapRefPlain={a=1, b=2}
+linkedHashMapRefCleared={}
+treeMapNewPlain={a=1, b=2}
+treeMapNewCleared={}
+treeMapRefPlain={a=1, b=2}
+treeMapRefCleared={}
+treeMapSortedNewPlain={a=1, b=2}
+treeMapSortedNewCleared={}
+treeMapSortedRefPlain={a=1, b=2}
+treeMapSortedRefCleared={}
+skipMapNewPlain={a=1, b=2}
+skipMapNewCleared={}
+skipMapRefPlain={a=1, b=2}
+skipMapRefCleared={}
+skipMapSortedNewPlain={a=1, b=2}
+skipMapSortedNewCleared={}
+skipMapSortedRefPlain={a=1, b=2}
+skipMapSortedRefCleared={}
+concurrentMapNewPlain={a=1, b=2}
+concurrentMapNewCleared={}
+concurrentMapRefPlain={a=1, b=2}
+concurrentMapRefCleared={}
+identityMapNewPlain={a=1, b=2}
+identityMapNewCleared={}
+identityMapRefPlain={a=1, b=2}
+identityMapRefCleared={}
+weakMapNewPlain={a=1, b=2}
+weakMapNewCleared={}
+weakMapRefPlain={a=1, b=2}
+weakMapRefCleared={}
+hashtableNewPlain={b=2, a=1}
+hashtableNewCleared={}
+hashtableRefPlain={b=2, a=1}
+hashtableRefCleared={}
