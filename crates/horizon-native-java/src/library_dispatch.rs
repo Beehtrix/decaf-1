@@ -1932,7 +1932,10 @@ impl<H: Host> Runtime<'_, H> {
             let Some(array) = args.first().cloned() else {
                 return Ok(None);
             };
-            let Some(length) = self.owned_array(&array).map(|values| values.len()) else {
+            let Ok(length) = self
+                .array_data(&array)
+                .map(crate::array_data::ArrayData::len)
+            else {
                 return Ok(None);
             };
             let (offset, count) = match r.descriptor.as_str() {
@@ -1956,6 +1959,14 @@ impl<H: Host> Runtime<'_, H> {
         // What the stream yields next: the array-backed stream's slice, or the
         // host resource stream's bytes.
         let array_stream = self.fields.get(&field("buf", "[B")).cloned();
+        // The stream reads its array live: what an opaque callee may have
+        // written in it is not known (`tainted_arrays.rs`).
+        if let Some(array) = &array_stream
+            && (r.name.starts_with("read") || r.name == "transferTo")
+            && self.holds_unknown_elements(array)
+        {
+            return self.host.refused_call(r).map(Some);
+        }
         let take = |this: &mut Self, limit: Option<usize>| -> Option<Vec<u8>> {
             match &array_stream {
                 Some(array) => {

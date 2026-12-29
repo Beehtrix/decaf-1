@@ -1428,7 +1428,7 @@ fn bytecode_puts_field(
 }
 
 /// Compute the next PC after the JVM instruction at `pc`, or `None` on malformed bytecode.
-fn next_instruction_pc(code: &[u8], pc: usize) -> Option<usize> {
+pub(crate) fn next_instruction_pc(code: &[u8], pc: usize) -> Option<usize> {
     let op = *code.get(pc)?;
     let step = match op {
         // 1-byte opcodes (no operands)
