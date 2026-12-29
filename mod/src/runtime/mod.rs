@@ -32423,13 +32423,13 @@ impl<H: Host> Runtime<'_, H> {
                 // Every class is built by the instruction itself, so a reference has every
                 // check and model a direct `new` has. No model is called from here.
                 if callback.target.owner != "java/lang/String" {
-                    self.call_constructor(
+                    let built = self.call_constructor(
                         &callback.target.owner,
                         &callback.target.descriptor,
                         &object,
                         &values,
                     )?;
-                    return Ok(Some(object));
+                    return Ok(Some(built));
                 }
                 // A `String::new` form `build` left: counted, or the host's.
                 if self
@@ -32441,12 +32441,13 @@ impl<H: Host> Runtime<'_, H> {
                             self.counted_strings.insert(key.to_owned());
                         }
                     } else {
-                        self.call_constructor(
+                        let built = self.call_constructor(
                             &callback.target.owner,
                             &callback.target.descriptor,
                             &object,
                             &values,
                         )?;
+                        return Ok(Some(built));
                     }
                 }
                 return Ok(Some(object));

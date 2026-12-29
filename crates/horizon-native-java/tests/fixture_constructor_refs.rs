@@ -11,6 +11,10 @@ use horizon_native_java::{StdHost, Value};
 const REFS: &str = include_str!("fixtures/constructor_refs/Refs.java");
 const INIT: &str = include_str!("fixtures/constructor_refs/Init.java");
 const JAVA25: &str = include_str!("fixtures/constructor_refs/java25.txt");
+const REPLACED: &str = include_str!("fixtures/constructor_refs/Replaced.java");
+const PAIR: &str = include_str!("fixtures/constructor_refs/platform/Pair.java");
+const IDENTIFIER: &str = include_str!("fixtures/constructor_refs/platform/Identifier.java");
+const SOUND_EVENT: &str = include_str!("fixtures/constructor_refs/platform/SoundEvent.java");
 
 #[test]
 fn a_constructor_reference_answers_and_counts_like_new() {
@@ -60,4 +64,57 @@ fn a_constructor_reference_answers_and_counts_like_new() {
         }
     }
     assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+/// `Pair` and `SoundEvent` are built as another value than the object `new` made. A reference
+/// answers that value too, with the counts `new` has, before any accessor and through each one.
+#[test]
+fn a_constructor_reference_keeps_what_the_constructor_put_in_place_of_the_object() {
+    let fixture = javac_fixture::Fixture::build(
+        "constructor-refs-replaced",
+        &[
+            ("demo/Replaced.java", REPLACED),
+            ("com/mojang/datafixers/util/Pair.java", PAIR),
+            ("net/minecraft/resources/Identifier.java", IDENTIFIER),
+            ("net/minecraft/sounds/SoundEvent.java", SOUND_EVENT),
+        ],
+    );
+    let run = |name: &str| {
+        let mut host = fixture.jar.seed_host(StdHost::new());
+        let answer = fixture.jar.invoke_method_with_args(
+            "demo/Replaced",
+            name,
+            "()Ljava/lang/Object;",
+            None,
+            &[],
+            &mut host,
+        );
+        (format!("{answer:?}"), host.unknown_host_calls())
+    };
+    for (class, accessors) in [
+        ("pair", ["", "First", "Second"]),
+        ("sound", ["", "Location", "Range"]),
+    ] {
+        for accessor in accessors {
+            let direct = run(&format!("{class}New{accessor}"));
+            let reference = run(&format!("{class}Ref{accessor}"));
+            assert!(direct.1.is_empty(), "{class}New{accessor}: {direct:?}");
+            assert!(
+                direct.0.starts_with("Ok("),
+                "{class}New{accessor}: {direct:?}"
+            );
+            // The object's own key carries a serial, which the lambda before it moved: the
+            // object compares by its kind, what each accessor reads by its value.
+            let kind = |text: &str| text.split("key:").next().unwrap().to_owned();
+            if accessor.is_empty() {
+                assert_eq!(
+                    (kind(&reference.0), &reference.1),
+                    (kind(&direct.0), &direct.1),
+                    "{class}Ref"
+                );
+            } else {
+                assert_eq!(reference, direct, "{class}Ref{accessor}");
+            }
+        }
+    }
 }
