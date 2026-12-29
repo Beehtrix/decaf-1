@@ -667,13 +667,6 @@ const FILLS: &[Fill] = &[
 const DELAY_QUEUE: &str = "java/util/concurrent/DelayQueue";
 const OFFER: Member = ("offer", "(Ljava/util/concurrent/Delayed;)Z");
 
-/// Constructors whose model does not hold what Java's object does: the
-/// sorted copies (elements and comparator).
-const UNHELD: &[(&str, &str)] = &[
-    ("java/util/concurrent/ConcurrentSkipListMap", SORTED_MAP),
-    ("java/util/concurrent/ConcurrentSkipListSet", SORTED_SET),
-];
-
 /// The message and cause a throwable's constructor leaves.
 #[derive(Clone, Copy)]
 enum Shape {
@@ -1293,12 +1286,6 @@ impl<H: Host> Runtime<'_, H> {
                 return self.count_and_continue(r);
             }
             return self.fill_through(r, receiver, method, &args[0]);
-        }
-        if UNHELD
-            .iter()
-            .any(|(owner, parameters)| called(owner, parameters))
-        {
-            return self.count_and_continue(r);
         }
         // The queue model builds it (`blocking_queue.rs`) and counts a source it
         // does not hold. An order no run repeats is counted here.

@@ -390,6 +390,7 @@ fn iteration_kind(source: Option<&str>) -> IterationKind {
             | "java/util/HashSet"
             | "java/util/LinkedHashSet"
             | "java/util/TreeSet"
+            | "java/util/concurrent/ConcurrentSkipListSet"
             | "java/util/PriorityQueue",
         ) => IterationKind::Default,
         _ => IterationKind::Unrecorded,

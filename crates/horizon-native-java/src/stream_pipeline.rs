@@ -348,9 +348,13 @@ struct ArraySource {
     from: usize,
 }
 
-/// A stream over a map view's copy: what the map was when it was made.
+/// A stream over a map view's copy, or over a skip list set: what the map (or
+/// the set) was when it was made.
 #[derive(Clone, Debug)]
 struct ViewOrigin {
+    /// The elements are a skip list set's, or the `keySet()` of a map that
+    /// keeps its keys sorted.
+    sorted_keys: bool,
     map: Value,
     stamp: crate::mod_count::ModStamp,
     entries: Vec<Value>,
@@ -981,6 +985,7 @@ impl<H: crate::Host> crate::Runtime<'_, H> {
         // map, which the copy cannot; a write to the map before the
         // traversal ends is counted.
         if let Some(map) = self.host.view_copy_source(source) {
+            let sorted = crate::jar_object::stored_value(&self.behind_unmodifiable(&map));
             let map = crate::jar_object::stored_value(&map);
             // A `WeakHashMap`'s spliterators walk its bins the other way than
             // its iterators.
@@ -992,9 +997,24 @@ impl<H: crate::Host> crate::Runtime<'_, H> {
                 entry.values = order.iter().map(|at| entry.values[*at].clone()).collect();
             }
             let origin = ViewOrigin {
+                sorted_keys: self.host.view_copy_kind(source).as_deref() == Some("keySet")
+                    && self.is_sorted_collection(&sorted),
                 stamp: self.capture_mod_count(&map),
                 entries: crate::runtime_collection_values(self.host, &map).unwrap_or_default(),
                 map,
+            };
+            self.pipelines.view_origins.insert(marker.clone(), origin);
+            return;
+        }
+        // A skip list set's elements are read as the traversal goes: a write
+        // before it ends is counted, as for a view.
+        if self.is_skip_list(collection) {
+            let origin = ViewOrigin {
+                sorted_keys: true,
+                stamp: self.capture_mod_count(collection),
+                entries: crate::runtime_collection_values(self.host, collection)
+                    .unwrap_or_default(),
+                map: collection.clone(),
             };
             self.pipelines.view_origins.insert(marker.clone(), origin);
             return;
@@ -2367,15 +2387,24 @@ impl<H: crate::Host> crate::Runtime<'_, H> {
         Ok(())
     }
 
+    /// The skip list set a source streams, or the map whose `keySet()` it
+    /// does, when that keeps its keys sorted.
+    fn sorted_key_set(&self, marker: &str) -> Option<&Value> {
+        let origin = self.pipelines.view_origins.get(marker)?;
+        origin.sorted_keys.then_some(&origin.map)
+    }
+
     /// Whether a source's spliterator reports `DISTINCT`: a host set's.
     fn source_distinct(&self, source: &Source) -> bool {
         match source {
-            Source::Values(marker) => self.pipelines.origins.get(marker).is_some_and(|origin| {
-                matches!(
-                    origin.class.as_str(),
-                    "java/util/HashSet" | "java/util/LinkedHashSet" | "java/util/TreeSet"
-                )
-            }),
+            Source::Values(marker) => {
+                self.pipelines.origins.get(marker).is_some_and(|origin| {
+                    matches!(
+                        origin.class.as_str(),
+                        "java/util/HashSet" | "java/util/LinkedHashSet"
+                    ) || crate::tree_map::is_sorted_set(&origin.class)
+                }) || self.sorted_key_set(marker).is_some()
+            }
             Source::Concat(..) => false,
             Source::Spliterator(spliterator) => {
                 self.spliterator_flags(spliterator) & crate::jdk_spliterators::DISTINCT != 0
@@ -2384,15 +2413,19 @@ impl<H: crate::Host> crate::Runtime<'_, H> {
     }
 
     /// Whether a source's spliterator reports `SORTED` as the stream's flag:
-    /// a `TreeSet`'s in natural order (`StreamOpFlag.fromCharacteristics`
+    /// a sorted set's in natural order (`StreamOpFlag.fromCharacteristics`
     /// drops `SORTED` when `getComparator()` is not null).
     fn source_sorted(&self, source: &Source) -> bool {
         match source {
-            Source::Values(marker) => self.pipelines.origins.get(marker).is_some_and(|origin| {
-                origin.class == "java/util/TreeSet"
-                    && expect_ref(&origin.collection)
-                        .is_some_and(|set| self.host.collection_comparator(set).is_none())
-            }),
+            Source::Values(marker) => self
+                .pipelines
+                .origins
+                .get(marker)
+                .filter(|origin| crate::tree_map::is_sorted_set(&origin.class))
+                .map(|origin| &origin.collection)
+                .or_else(|| self.sorted_key_set(marker))
+                .and_then(expect_ref)
+                .is_some_and(|sorted| self.host.collection_comparator(sorted).is_none()),
             Source::Concat(..) => false,
             Source::Spliterator(spliterator) => {
                 self.spliterator_flags(spliterator) & crate::jdk_spliterators::SORTED != 0

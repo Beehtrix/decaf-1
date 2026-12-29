@@ -3803,6 +3803,9 @@ pub trait Host {
     /// `forEachRemaining` leaves it after its action threw).
     fn set_host_iterator_cursor(&mut self, _marker: &str, _cursor: usize) {}
 
+    /// Replace what the iterator `marker` returns from its element `from` on.
+    fn set_host_iterator_rest(&mut self, _marker: &str, _from: usize, _rest: Vec<Value>) {}
+
     /// A runtime-owned iterator over a snapshot with a model-specific source tag.
     fn new_host_iterator(&mut self, _values: Vec<Value>, _source: Option<String>) -> Option<Value> {
         None
@@ -11069,6 +11072,13 @@ impl Host for StdHost {
         }
     }
 
+    fn set_host_iterator_rest(&mut self, marker: &str, from: usize, rest: Vec<Value>) {
+        if let Some(entry) = self.iterators.get_mut(marker) {
+            entry.values.truncate(from);
+            entry.values.extend(rest);
+        }
+    }
+
     fn new_host_iterator(&mut self, values: Vec<Value>, source: Option<String>) -> Option<Value> {
         let marker = format!("iterator/{}", self.next_iterator);
         self.next_iterator = self.next_iterator.saturating_add(1);
@@ -16485,12 +16495,15 @@ impl Host for StdHost {
                 }
                 Ok(set)
             }
-            // `ConcurrentHashMap.keySet()` declares its `KeySetView`; the
-            // snapshot is the same key set.
+            // `ConcurrentHashMap.keySet()` declares its `KeySetView` and
+            // `ConcurrentSkipListMap.keySet()` a `NavigableSet`; the snapshot
+            // is the same key set.
             (
                 owner,
                 "keySet",
-                "()Ljava/util/Set;" | "()Ljava/util/concurrent/ConcurrentHashMap$KeySetView;",
+                "()Ljava/util/Set;"
+                | "()Ljava/util/NavigableSet;"
+                | "()Ljava/util/concurrent/ConcurrentHashMap$KeySetView;",
             ) if is_map_owner(owner) => {
                 let values = host_collection_values(self, receiver)?;
                 let keys = values
@@ -21212,6 +21225,7 @@ fn is_map_owner(owner: &str) -> bool {
                 | "java/util/AbstractMap"
                 | "java/util/SortedMap"
                 | "java/util/NavigableMap"
+                | "java/util/concurrent/ConcurrentNavigableMap"
                 | "java/util/HashMap"
                 | "java/util/LinkedHashMap"
                 | "java/util/TreeMap"
@@ -32420,6 +32434,7 @@ impl<H: Host> Runtime<'_, H> {
                 {
                     return Ok(Some(object));
                 }
+                // `TreeSet::new`, `ConcurrentSkipListMap::new`.
                 // `ArrayBlockingQueue::new`, `PriorityQueue::new`, with a direct
                 // `new`'s checks of its argument first.
                 if blocking_queue::is_queue_class(&callback.target.owner) {
@@ -32436,6 +32451,9 @@ impl<H: Host> Runtime<'_, H> {
                     .is_some()
                     || self
                         .invoke_priority_queue(&callback.target, 0xb7, Some(&object), &values)?
+                        .is_some()
+                    || self
+                        .invoke_tree_collection(&callback.target, 0xb7, Some(&object), &values)?
                         .is_some()
                 {
                     return Ok(Some(object));
@@ -32591,10 +32609,10 @@ impl<H: Host> Runtime<'_, H> {
                     )
                     .map(Some);
             }
-            // `queue::poll`, `list.forEach(queue::add)`: capacity, order and
-            // exceptions are the queue models' (`blocking_queue.rs`,
-            // `priority_queue.rs`), as for a direct call.
-            if self.is_modelled_queue(&receiver) {
+            // `list.forEach(set::add)` on a sorted map or set, `queue::poll`: order,
+            // capacity and exceptions are those of the models (`tree_map.rs`,
+            // `blocking_queue.rs`, `priority_queue.rs`), as for a direct call.
+            if self.is_sorted_collection(&receiver) || self.is_modelled_queue(&receiver) {
                 return self
                     .call_virtual(
                         jdk_call::Site::Interface,
@@ -43611,6 +43629,9 @@ impl<H: Host> Runtime<'_, H> {
         method: &str,
     ) -> Result<Option<Value>, NativeError> {
         if let Some(value) = self.invoke_collection_text(r, receiver, class, method)? {
+            return Ok(Some(value));
+        }
+        if let Some(value) = self.invoke_sorted_wrapper(r, op, receiver, args)? {
             return Ok(Some(value));
         }
         if let Some(value) = self.invoke_host_object_method(r, op, receiver, args, class, method)? {

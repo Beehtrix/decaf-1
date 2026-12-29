@@ -61,13 +61,6 @@ const COUNTED: &[(&str, &[&str])] = &[
         ],
     ),
     (
-        "sortedCopy",
-        &[
-            "java/util/concurrent/ConcurrentSkipListMap#<init>(Ljava/util/SortedMap;)V",
-            "java/util/concurrent/ConcurrentSkipListMap#size()I",
-        ],
-    ),
-    (
         "unknownCharset",
         // Twice: the constructor's check of the name, and the writer family's
         // own guard of it (`io_charset_guard`).

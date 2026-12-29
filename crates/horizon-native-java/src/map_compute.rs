@@ -906,6 +906,9 @@ impl<H: Host> Runtime<'_, H> {
         predicate: &Value,
     ) -> Result<Value, NativeError> {
         let map = crate::jar_object::stored_value(source_marker);
+        if let Some(answer) = self.skip_view_walk(r, &map, view_kind, predicate)? {
+            return Ok(answer);
+        }
         let class = self.host_collection_class(&map).unwrap_or_default();
         // Immutable/unmodifiable map views that refuse `removeIf` upfront
         // (even for a `null` predicate) in JDK 25 / Guava 33.x:
