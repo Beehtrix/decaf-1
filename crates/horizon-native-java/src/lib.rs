@@ -3333,6 +3333,10 @@ pub trait Host {
         None
     }
 
+    fn is_reversed_view(&self, _marker: &str) -> bool {
+        false
+    }
+
     fn is_unmodifiable_collection(&self, _marker: &str) -> bool {
         false
     }
@@ -3515,6 +3519,18 @@ pub trait Host {
 
     fn store_mod_stamp(&mut self, _marker: &str, _stamp: mod_count::ModStamp) {}
 
+    /// The largest size an array-backed list had after any change since the
+    /// last [`Self::replace_peak_size`]: past the size it had then, it may
+    /// have moved to another array.
+    fn peak_size(&self, _marker: &str) -> usize {
+        0
+    }
+
+    /// Starts the peak of `marker` again at `size`, answering the old one.
+    fn replace_peak_size(&mut self, _marker: &str, _size: usize) -> usize {
+        0
+    }
+
     /// Whether the host has marked any collection uncertain via a counted fallback.
     fn has_uncertain_collections(&self) -> bool {
         false
@@ -3622,6 +3638,30 @@ pub trait Host {
     /// How many `subList` copies are linked at all.
     fn sub_lists_of_any(&self) -> usize {
         0
+    }
+
+    /// The `subList` a reversed view is about to `sort`, if any.
+    fn note_view_sort(&mut self, _marker: Option<String>) {}
+
+    fn view_sort(&self, _marker: &str) -> bool {
+        false
+    }
+
+    /// The list a write through a reversed view of `marker` can be made on,
+    /// when `marker` cannot be modified and reads the same both ways.
+    fn collections_equivalent(&mut self, _marker: &str, _moves_nothing: bool) -> Option<Value> {
+        None
+    }
+
+    /// The elements of `marker` where it is `Collections.emptyList`,
+    /// `singletonList` or a `subList` of one.
+    fn collections_elements(&self, _marker: &str) -> Option<Vec<Value>> {
+        None
+    }
+
+    /// A new, empty `ArrayList`.
+    fn empty_list_copy(&mut self) -> Option<Value> {
+        None
     }
 
     /// An `ArrayDeque`'s physical layout (`array_deque.rs`).
@@ -4718,6 +4758,7 @@ pub struct StdHost {
     /// `List.reversed()` views: view marker → (its list, whether it writes
     /// through) (`sequenced.rs`).
     reversed_views: BTreeMap<String, (String, bool)>,
+    view_sort: Option<String>,
     /// The bucket table a JDK hash collection would have, by marker
     /// (`hash_table.rs`, `hash_collections.rs`).
     hash_tables: BTreeMap<String, hash_table::HashTable>,
@@ -4759,6 +4800,8 @@ pub struct StdHost {
     iterator_guards: BTreeMap<String, iteration_guard::IteratorGuard>,
     /// Each tracked collection's `modCount` (`mod_count.rs`).
     mod_stamps: BTreeMap<String, mod_count::ModStamp>,
+    /// Each array-backed list's largest size after a change.
+    peak_sizes: BTreeMap<String, usize>,
     /// Collections tainted by a counted host fallback (`#598`), checked on
     /// every subsequent host or runtime read.
     uncertain_collections: BTreeSet<String>,
@@ -5180,6 +5223,7 @@ impl StdHost {
             jdk_list_of: std::collections::BTreeSet::new(),
             synchronized_views: BTreeMap::new(),
             reversed_views: BTreeMap::new(),
+            view_sort: None,
             hash_tables: BTreeMap::new(),
             collection_comparators: BTreeMap::new(),
             red_black_trees: BTreeMap::new(),
@@ -5197,6 +5241,7 @@ impl StdHost {
             enumerations: BTreeMap::new(),
             iterator_guards: BTreeMap::new(),
             mod_stamps: BTreeMap::new(),
+            peak_sizes: BTreeMap::new(),
             uncertain_collections: BTreeSet::new(),
             saturated_generation: None,
             sub_lists: BTreeMap::new(),
@@ -5580,6 +5625,18 @@ impl StdHost {
     /// game's mod) takes it here instead of losing it.
     pub fn take_stdout(&mut self) -> String {
         std::mem::take(&mut self.console_out)
+    }
+
+    /// Records an array-backed list's size after a change (`peak_sizes`).
+    fn note_peak_size(&mut self, marker: &str) {
+        // A jar subclass's marker names that class: its size is kept too.
+        let class = crate::jar_object::collection_class(marker);
+        if (mod_count::array_backed(class) || !class.starts_with("java/"))
+            && let Some(size) = self.mutable_collections.get(marker).map(Vec::len)
+        {
+            let peak = self.peak_sizes.entry(marker.to_owned()).or_default();
+            *peak = size.max(*peak);
+        }
     }
 
     #[inline(never)]
@@ -10242,17 +10299,30 @@ impl Host for StdHost {
         }
         if let Some(marker) = expect_ref(value) {
             let marker = self.synchronized_target(marker).to_owned();
+            // A reversed view keeps nothing of its own: the elements go into
+            // its list backwards. A list that cannot be modified is left as it
+            // is (its callers throw before writing).
+            if let Some((base, modifiable)) = self.reversed_views.get(&marker).cloned() {
+                if modifiable {
+                    let mut values = values;
+                    values.reverse();
+                    self.replace_mutable_collection(&Value::Ref(Some(base)), values);
+                }
+                return;
+            }
             let link = self.sub_lists.get(&marker).cloned();
             let new_size = values.len();
             self.mutable_collections
                 .insert(marker.clone(), values.clone());
+            self.note_peak_size(&marker);
             if let Some(link) = link {
                 let mut parent_values = self
                     .mutable_collections
                     .get(link.parent())
                     .cloned()
+                    .or_else(|| self.reversed_view_values(link.parent()))
                     .unwrap_or_default();
-                let start = link.offset();
+                let start = link.offset().min(parent_values.len());
                 let end = start.saturating_add(link.size()).min(parent_values.len());
                 parent_values.splice(start..end, values);
                 let parent = Value::Ref(Some(link.parent().to_owned()));
@@ -10266,6 +10336,10 @@ impl Host for StdHost {
 
     fn unmodifiable_view_source(&self, marker: &str) -> Option<String> {
         self.unmodifiable_collections.get(marker).cloned().flatten()
+    }
+
+    fn is_reversed_view(&self, marker: &str) -> bool {
+        self.reversed_views.contains_key(marker)
     }
 
     fn reversed_view_modifiable(&self, marker: &str) -> bool {
@@ -10465,13 +10539,26 @@ impl Host for StdHost {
     }
 
     fn mod_stamp(&self, marker: &str) -> mod_count::ModStamp {
-        let marker = self.synchronized_target(marker);
+        let marker = self.synchronized_target(self.under_reversed_views(marker));
         self.mod_stamps.get(marker).copied().unwrap_or_default()
     }
 
     fn store_mod_stamp(&mut self, marker: &str, stamp: mod_count::ModStamp) {
-        let marker = self.synchronized_target(marker).to_owned();
+        let marker = self
+            .synchronized_target(self.under_reversed_views(marker))
+            .to_owned();
+        self.note_peak_size(&marker);
         self.mod_stamps.insert(marker, stamp);
+    }
+
+    fn peak_size(&self, marker: &str) -> usize {
+        self.peak_sizes.get(marker).copied().unwrap_or_default()
+    }
+
+    fn replace_peak_size(&mut self, marker: &str, size: usize) -> usize {
+        self.peak_sizes
+            .insert(marker.to_owned(), size)
+            .unwrap_or_default()
     }
 
     fn has_uncertain_collections(&self) -> bool {
@@ -10574,6 +10661,26 @@ impl Host for StdHost {
 
     fn sub_lists_of_any(&self) -> usize {
         self.sub_lists.len()
+    }
+
+    fn note_view_sort(&mut self, marker: Option<String>) {
+        self.view_sort = marker;
+    }
+
+    fn view_sort(&self, marker: &str) -> bool {
+        self.view_sort.as_deref() == Some(marker)
+    }
+
+    fn collections_equivalent(&mut self, marker: &str, moves_nothing: bool) -> Option<Value> {
+        self.collections_equivalent_of(marker, moves_nothing)
+    }
+
+    fn collections_elements(&self, marker: &str) -> Option<Vec<Value>> {
+        self.same_order_elements(marker)
+    }
+
+    fn empty_list_copy(&mut self) -> Option<Value> {
+        Some(self.new_collection("java/util/ArrayList", Vec::new()))
     }
 
     fn deque_layout(&self, marker: &str) -> Option<array_deque::DequeLayout> {
@@ -40551,6 +40658,9 @@ impl<H: Host> Runtime<'_, H> {
             return None;
         }
         Some((|| -> Result<Value, NativeError> {
+            if let Some(answer) = self.fixed_list_removal(r, receiver, args)? {
+                return Ok(answer);
+            }
             let values = self.collection_elements(receiver)?;
             let would_remove = match r.name.as_str() {
                 "removeIf" => {
@@ -40717,7 +40827,9 @@ impl<H: Host> Runtime<'_, H> {
         let Some(wrapped) = self.host.synchronized_wrapped(&view) else {
             return (Some(view), 0);
         };
-        let tag = if r.name == "subList" && r.descriptor == "(II)Ljava/util/List;" {
+        let tag = if r.name == "subList" && r.descriptor == "(II)Ljava/util/List;"
+            || r.name == "reversed" && r.descriptor.starts_with("()L")
+        {
             match self.host_collection_class(&view).as_deref() {
                 Some("java/util/Collections$SynchronizedRandomAccessList") => 2,
                 Some("java/util/Collections$SynchronizedList") => 1,
@@ -40752,6 +40864,9 @@ impl<H: Host> Runtime<'_, H> {
         }
         let marker = receiver.and_then(expect_ref)?;
         self.host.sub_list_link(marker)?;
+        if r.name == "sort" && self.host.view_sort(marker) {
+            return None;
+        }
         self.mark_sub_list_unknown(marker);
         Some(self.host.unknown_operand_call(r))
     }
@@ -40770,11 +40885,16 @@ impl<H: Host> Runtime<'_, H> {
         if let Some(value) = self.count_if_uncertain_identity_operand(r, op, receiver, args)? {
             return Ok(Some(value));
         }
-        if let Some(marker) = receiver.and_then(expect_ref)
+        if let Some(receiver) = receiver
+            && let Some(marker) = expect_ref(receiver)
             && is_collection_owner(&r.owner)
-            && let Some(result) = self.host.unmodifiable_member(r, marker, args)
         {
-            return result.map(Some);
+            if let Some(answer) = self.fixed_list_removal(r, receiver, args)? {
+                return Ok(Some(answer));
+            }
+            if let Some(result) = self.host.unmodifiable_member(r, marker, args) {
+                return result.map(Some);
+            }
         }
         Ok(None)
     }
@@ -41385,8 +41505,12 @@ impl<H: Host> Runtime<'_, H> {
         // `subList`, remember the wrapper's concrete class so the
         // returned view keeps `Collections$Synchronized*List` while
         // linking directly to the wrapped list.
-        let (receiver, sync_sub_list_tag) =
+        let (mut receiver, sync_sub_list_tag) =
             self.unwrap_synchronized_receiver(&r, op, receiver, &args);
+        invoke_or_catch!(
+            at,
+            self.redirect_reversed_view(&r, &mut receiver, &mut args)
+        );
         // Compute argument identity provenance after `@ModifyArg`
         // (and synchronized-view unwrapping) only for identity
         // collections and their views. A modified argument or a

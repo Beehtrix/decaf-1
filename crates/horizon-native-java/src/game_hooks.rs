@@ -1389,6 +1389,10 @@ impl<H: Host> Host for GameHookHost<'_, H> {
         self.inner.reversed_view_source(marker)
     }
 
+    fn is_reversed_view(&self, marker: &str) -> bool {
+        self.inner.is_reversed_view(marker)
+    }
+
     fn collection_slice(&self, marker: &str) -> Option<&[Value]> {
         self.inner.collection_slice(marker)
     }
@@ -1489,6 +1493,14 @@ impl<H: Host> Host for GameHookHost<'_, H> {
         self.inner.store_mod_stamp(marker, stamp)
     }
 
+    fn peak_size(&self, marker: &str) -> usize {
+        self.inner.peak_size(marker)
+    }
+
+    fn replace_peak_size(&mut self, marker: &str, size: usize) -> usize {
+        self.inner.replace_peak_size(marker, size)
+    }
+
     fn has_uncertain_collections(&self) -> bool {
         self.inner.has_uncertain_collections()
     }
@@ -1563,6 +1575,26 @@ impl<H: Host> Host for GameHookHost<'_, H> {
 
     fn store_list_iterator(&mut self, marker: &str, state: host_list_iterator::ListIter) {
         self.inner.store_list_iterator(marker, state)
+    }
+
+    fn note_view_sort(&mut self, marker: Option<String>) {
+        self.inner.note_view_sort(marker)
+    }
+
+    fn view_sort(&self, marker: &str) -> bool {
+        self.inner.view_sort(marker)
+    }
+
+    fn collections_equivalent(&mut self, marker: &str, moves_nothing: bool) -> Option<Value> {
+        self.inner.collections_equivalent(marker, moves_nothing)
+    }
+
+    fn collections_elements(&self, marker: &str) -> Option<Vec<Value>> {
+        self.inner.collections_elements(marker)
+    }
+
+    fn empty_list_copy(&mut self) -> Option<Value> {
+        self.inner.empty_list_copy()
     }
 
     fn sub_lists_of_any(&self) -> usize {

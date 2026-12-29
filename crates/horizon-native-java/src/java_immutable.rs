@@ -864,6 +864,14 @@ impl StdHost {
         marker: &str,
         args: &[Value],
     ) -> Option<Result<Value, NativeError>> {
+        // `Collections.emptyList`/`singletonList` and their `subList`s throw
+        // only when there is something to change.
+        if matches!(r.name.as_str(), "remove" | "addAll" | "clear")
+            && let Some(values) = self.same_order_elements(marker)
+            && let Some(answer) = self.fixed_write(r, &values, args)
+        {
+            return Some(answer);
+        }
         let class = crate::jar_object::collection_class(marker);
         let repeated = self.repeated_collections.get(marker).cloned();
         let repeated_size = repeated.as_ref().map(|(size, _)| *size);
@@ -1025,6 +1033,40 @@ impl StdHost {
                 };
                 if !class.is_empty() {
                     return Some(Err(throw(class, Some(message))));
+                }
+            }
+        }
+        // A `subList` of `Collections.emptyList`/`singletonList` refuses a
+        // `null` callback and a bad index before it refuses the write.
+        if class == "java/util/AbstractList$RandomAccessSubList"
+            && self.unmodifiable_collections.contains_key(marker)
+        {
+            if matches!(r.name.as_str(), "removeIf" | "replaceAll")
+                && args.first() == Some(&Value::Ref(None))
+            {
+                return Some(Err(throw("java/lang/NullPointerException", None)));
+            }
+            let size = self.mutable_collections.get(marker).map(Vec::len);
+            if let (Some(size), Some(Value::Int(index))) = (size, args.first()) {
+                let index = *index;
+                let at = usize::try_from(index).ok();
+                let message = match (r.name.as_str(), r.descriptor.as_str()) {
+                    ("set", "(ILjava/lang/Object;)Ljava/lang/Object;")
+                    | ("remove", "(I)Ljava/lang/Object;")
+                        if at.is_none_or(|at| at >= size) =>
+                    {
+                        Some(format!("Index {index} out of bounds for length {size}"))
+                    }
+                    ("add", "(ILjava/lang/Object;)V")
+                    | ("addAll", "(ILjava/util/Collection;)Z")
+                        if at.is_none_or(|at| at > size) =>
+                    {
+                        Some(format!("Index: {index}, Size: {size}"))
+                    }
+                    _ => None,
+                };
+                if message.is_some() {
+                    return Some(Err(throw("java/lang/IndexOutOfBoundsException", message)));
                 }
             }
         }
