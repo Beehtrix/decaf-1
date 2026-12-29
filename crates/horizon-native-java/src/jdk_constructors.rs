@@ -1194,6 +1194,16 @@ impl<H: Host> Runtime<'_, H> {
         if r.descriptor == "()V" || !r.owner.starts_with("java/") {
             return Ok(None);
         }
+        // A collection a counted call may have changed is not what the host stores of it:
+        // it can be neither checked nor handed to an override.
+        if args.iter().any(|arg| self.collection_uncertain(arg)) {
+            if let Some(answer) =
+                self.count_if_uncertain_identity_operand(r, 0xb7, Some(receiver), args)?
+            {
+                return Ok(Some(answer));
+            }
+            return self.count_and_continue(r);
+        }
         let called = |owner: &str, descriptor: &str| owner == r.owner && descriptor == r.descriptor;
         // The host's storage of a hash collection is read below: in its order
         // first, and whether that order is one a run would repeat.

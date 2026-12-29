@@ -207,3 +207,97 @@ fn check_rows() {
     assert!(failures.is_empty(), "{}", failures.join("\n"));
     assert_eq!(counted, COUNTED.len(), "every counted row is in the oracle");
 }
+
+const UNCERTAIN: &str = include_str!("fixtures/jdk_constructors/Uncertain.java");
+const INIT: &str = include_str!("fixtures/jdk_constructors/Init.java");
+const UNCERTAIN_JAVA25: &str = include_str!("fixtures/jdk_constructors/uncertain.txt");
+
+/// `(row, the call that counts it)`. A counted constructor runs no override, so an override's
+/// own tally stays at zero where Java counts it.
+const UNCERTAIN_ROWS: &[(&str, &str)] = &[
+    (
+        "linkedQueueOfClearedNull",
+        "java/util/concurrent/LinkedBlockingQueue#<init>(Ljava/util/Collection;)V",
+    ),
+    (
+        "arrayQueueOfClearedTwo",
+        "java/util/concurrent/ArrayBlockingQueue#<init>(IZLjava/util/Collection;)V",
+    ),
+    (
+        "arrayDequeOfClearedNull",
+        "java/util/ArrayDeque#<init>(Ljava/util/Collection;)V",
+    ),
+    (
+        "concurrentMapOfClearedNull",
+        "java/util/concurrent/ConcurrentHashMap#<init>(Ljava/util/Map;)V",
+    ),
+    (
+        "identityCopyOfFilled",
+        "java/util/IdentityHashMap#<init>(Ljava/util/Map;)V",
+    ),
+    (
+        "identityRefOfFilled",
+        "java/util/IdentityHashMap#<init>(Ljava/util/Map;)V",
+    ),
+    (
+        "identityPutAllOfFilled",
+        "demo/Uncertain$Id#putAll(Ljava/util/Map;)V",
+    ),
+    (
+        "treeCopyOfFilled",
+        "java/util/TreeMap#<init>(Ljava/util/Map;)V",
+    ),
+    (
+        "listCopyOfCleared",
+        "java/util/ArrayList#<init>(Ljava/util/Collection;)V",
+    ),
+    (
+        "errorDetailCleared",
+        "java/lang/Object#toString()Ljava/lang/String;",
+    ),
+];
+
+/// A class omitted from the jar changes a collection, and a constructor reads it: the
+/// constructor is counted, never checked against what the host still stores.
+#[test]
+fn a_constructor_counts_a_collection_an_omitted_class_changed() {
+    let fixture = javac_fixture::Fixture::build(
+        "jdk-constructors-uncertain",
+        &[("demo/Uncertain.java", UNCERTAIN), ("lib/Init.java", INIT)],
+    );
+    let java: BTreeMap<&str, &str> = UNCERTAIN_JAVA25
+        .lines()
+        .map(|line| line.split_once('=').unwrap())
+        .collect();
+    assert_eq!(java.len(), UNCERTAIN_ROWS.len());
+    let mut failures = Vec::new();
+    for &(name, counted) in UNCERTAIN_ROWS {
+        // Java runs the override these rows tally; the counted constructor does not.
+        let expected = match name {
+            "identityCopyOfFilled"
+            | "identityRefOfFilled"
+            | "identityPutAllOfFilled"
+            | "treeCopyOfFilled" => "0",
+            _ => java[name],
+        };
+        let mut host = fixture.jar.seed_host(StdHost::new());
+        let answer = fixture.jar.invoke_method_with_args(
+            "demo/Uncertain",
+            name,
+            "()Ljava/lang/String;",
+            None,
+            &[],
+            &mut host,
+        );
+        let calls = host.unknown_host_calls();
+        if !matches!(&answer, Ok(Value::Ref(Some(text))) if text == expected)
+            || !calls.iter().any(|(call, _)| call == counted)
+        {
+            failures.push(format!(
+                "{name}: Java={}, {answer:?}, {calls:?}",
+                java[name]
+            ));
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}

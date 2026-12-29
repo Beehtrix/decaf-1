@@ -1,0 +1,10 @@
+linkedQueueOfClearedNull=0
+arrayQueueOfClearedTwo=0
+arrayDequeOfClearedNull=0
+concurrentMapOfClearedNull=0
+identityCopyOfFilled=1
+identityRefOfFilled=1
+identityPutAllOfFilled=1
+treeCopyOfFilled=1
+listCopyOfCleared=0
+errorDetailCleared=[]
