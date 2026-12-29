@@ -791,8 +791,8 @@ impl<H: Host> Runtime<'_, H> {
                 )? {
                     return Ok(equal);
                 }
-                if self.host_collection_kind(a) == Some(CollectionKind::List) {
-                    if self.host_collection_kind(b) == Some(CollectionKind::List) {
+                if self.compares_as_list(a) {
+                    if self.compares_as_list(b) {
                         return self.list_equals(a, b);
                     }
                     if *b == Value::Ref(None)
@@ -1871,6 +1871,13 @@ impl<H: Host> Runtime<'_, H> {
         } else {
             None
         }
+    }
+
+    /// Whether a host collection is a `List` to `equals`: queues and deques are
+    /// listed with the lists for their order, but keep `Object.equals`.
+    pub(crate) fn compares_as_list(&self, value: &Value) -> bool {
+        self.host_collection_kind(value) == Some(CollectionKind::List)
+            && self.equality_contract(value) != Some(Contract::Identity)
     }
 
     /// Whether a host collection is a list, a set or a map.
