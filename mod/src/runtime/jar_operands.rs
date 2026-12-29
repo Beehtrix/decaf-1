@@ -318,6 +318,8 @@ const CALLBACKS: &[(&str, &[&str])] = &[
 /// The concrete JDK collections that declare their own `forEach` over their
 /// storage, so a subclass's `iterator()` does not change it. Every other one
 /// inherits `Iterable.forEach` (read on JDK 25 with `Class.getMethod`).
+/// `PriorityBlockingQueue` declares its own too, but over its heap, and the
+/// runtime keeps its elements in insertion order: it is not listed.
 const OWN_FOR_EACH: &[&str] = &[
     "java/util/ArrayList",
     "java/util/Vector",
@@ -331,7 +333,6 @@ const OWN_FOR_EACH: &[&str] = &[
     "java/util/concurrent/CopyOnWriteArraySet",
     "java/util/concurrent/LinkedBlockingDeque",
     "java/util/concurrent/LinkedBlockingQueue",
-    "java/util/concurrent/PriorityBlockingQueue",
 ];
 
 /// The methods a model reads a collection argument through: a jar subclass

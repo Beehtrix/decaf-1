@@ -123,6 +123,20 @@ const COUNTED: &[(&str, &[&str])] = &[
             "java/util/LinkedHashSet#addAll(Ljava/util/Collection;)Z",
         ],
     ),
+    (
+        "heapOrderedEach",
+        &[
+            "java/util/concurrent/PriorityBlockingQueue#forEach(Ljava/util/function/Consumer;)V",
+            "java/util/function/Consumer#accept(Ljava/lang/Object;)V",
+            "java/util/function/Consumer#accept(Ljava/lang/Object;)V",
+            "java/util/function/Consumer#accept(Ljava/lang/Object;)V",
+            "java/util/function/Consumer#accept(Ljava/lang/Object;)V",
+        ],
+    ),
+    (
+        "heapOrderedCopy",
+        &["java/util/concurrent/PriorityBlockingQueue#forEach(Ljava/util/function/Consumer;)V"],
+    ),
 ];
 
 #[test]

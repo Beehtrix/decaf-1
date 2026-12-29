@@ -1502,4 +1502,32 @@ public class Probe {
             return "threw";
         }
     }
+
+    /** `PriorityBlockingQueue.forEach` walks its heap, not the order of the insertions. */
+    static class HeapOrdered extends java.util.concurrent.PriorityBlockingQueue<String> {
+        HeapOrdered() {
+            add("c");
+            add("b");
+            add("a");
+            add("d");
+        }
+
+        @Override
+        public Iterator<String> iterator() {
+            hit("iterator");
+            return List.of("z").iterator();
+        }
+    }
+
+    public static String heapOrderedEach() {
+        return row(() -> {
+            StringBuilder seen = new StringBuilder();
+            new HeapOrdered().forEach(element -> seen.append(element));
+            return seen.toString();
+        });
+    }
+
+    public static String heapOrderedCopy() {
+        return row(() -> new ArrayDeque<String>(new HeapOrdered()));
+    }
 }

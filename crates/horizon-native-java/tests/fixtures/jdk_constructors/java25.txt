@@ -125,3 +125,5 @@ lastFromQueuesAndSorted=addLast:b addLast:a addLast:c addLast:a addLast:b addLas
 lastFromSubclasses=addLast:b addLast:a addLast:c addLast:a addLast:b addLast:c addLast:b addLast:a addLast:c get addLast:i0 get addLast:i1 -> [b, a, c][a, b, c][b, a, c][i0, i1]
 plainFromSubclasses=get get -> [b, a, c][a, b, c][b, a, c][i0, i1]
 plainRefusing=-> threw java.lang.IllegalStateException: closed
+heapOrderedEach=-> acbd
+heapOrderedCopy=-> [a, c, b, d]
