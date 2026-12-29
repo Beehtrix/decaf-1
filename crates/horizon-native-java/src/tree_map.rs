@@ -1274,6 +1274,21 @@ impl<H: Host> Runtime<'_, H> {
             // Keys this tree could not place: the host answers, counted.
             return self.host.unknown_operand_call(r).map(|_| None);
         }
+        // `getEntry` casts the key to `Comparable` before it looks at the root,
+        // so an empty `TreeMap` refuses one that is none. A skip list asks nothing.
+        if !kind.concurrent
+            && tree.root.is_none()
+            && comparator.is_none()
+            && matches!(
+                name,
+                "get" | "getOrDefault" | "containsKey" | "contains" | "remove"
+            )
+            && let [key, ..] = args
+            && *key != Value::Ref(None)
+            && !self.java_instance_of(key, "java/lang/Comparable")?
+        {
+            self.tree_compare(comparator, key, key)?;
+        }
         let before = (tree.mod_count, tree.clock);
         let answer = match (map, name, args) {
             (true, "put" | "putIfAbsent", [key, value]) | (false, "add", [key @ value]) => {

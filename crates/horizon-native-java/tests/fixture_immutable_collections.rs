@@ -1625,6 +1625,7 @@ public class Answers {
 const ANSWERED: &[(&str, &str)] = &[
     ("concurrentValuesEqualRecord", "true 0"),
     ("concurrentValuesHoldItself", "true 0y"),
+    ("emptyTreeObject", "ClassCastException 0"),
     ("equalsArray", "false 0"),
     ("equalsStaleArrayList", "ConcurrentModificationException 0"),
     ("hashtableKeyEqual", "true 0"),
@@ -1706,7 +1707,6 @@ const UNANSWERED: &[&str] = &[
     "freshKeysContainsAll",
     "unmodifiableShiftingKeys",
     "unmodifiableIdentitySet",
-    "emptyTreeObject",
     "simpleEntryFreshValue",
 ];
 

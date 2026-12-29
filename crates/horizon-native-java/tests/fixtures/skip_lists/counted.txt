@@ -72,6 +72,7 @@ Views.mTailMapOutOfRangePut
 Views.mViewEquals
 Reference.cslmSubMap
 Reference.cslsDescending
+Others.otherCmp
 Others.countSame
 Others.rmIfValues
 Others.rmIfValuesKeep
