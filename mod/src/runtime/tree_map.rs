@@ -1565,6 +1565,9 @@ impl<H: Host> Runtime<'_, H> {
         other: &Value,
     ) -> Result<Option<Value>, NativeError> {
         if *other == Value::Ref(None) {
+            if r.name == "containsAll" {
+                return Err(crate::runtime::immutable_collections::contains_all_null(None));
+            }
             return Err(thrown("java/lang/NullPointerException"));
         }
         if self.host_collection_kind(other).is_none() {

@@ -240,7 +240,7 @@ impl<H: Host> Runtime<'_, H> {
                 // `AbstractCollection.containsAll`: `contains(e)` for each of
                 // `c`'s elements, in `c`'s order.
                 if *source == Value::Ref(None) {
-                    return Err(thrown("java/lang/NullPointerException"));
+                    return Err(crate::runtime::immutable_collections::contains_all_null(None));
                 }
                 if self.host_collection_kind(source) != Some(object_methods::CollectionKind::List) {
                     let others = self.collection_elements(source).unwrap_or_default();
