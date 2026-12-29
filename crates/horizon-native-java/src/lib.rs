@@ -359,6 +359,7 @@ mod tim_sort;
 mod tree_map;
 mod type_switch;
 mod value_class;
+mod value_keys;
 mod vanilla_block_items;
 mod vanilla_block_shapes;
 mod vanilla_block_state_definers;
@@ -3385,6 +3386,18 @@ pub trait Host {
     /// `None` when the host keeps no list for it directly (a view, another
     /// host).
     fn collection_generation(&self, _marker: &str) -> Option<u64> {
+        None
+    }
+
+    /// An index of the list `marker`'s keys (`value_keys.rs`), of entry
+    /// width `step`, is in step with it now.
+    fn index_collection_keys(&mut self, _marker: &str, _step: usize) {}
+
+    /// The indexed keys that never left the list since, once one was removed.
+    fn stayed_collection_keys(
+        &mut self,
+        _marker: &str,
+    ) -> Option<std::collections::HashSet<String>> {
         None
     }
 
@@ -10439,6 +10452,20 @@ impl Host for StdHost {
     fn collection_generation(&self, marker: &str) -> Option<u64> {
         let marker = self.direct_collection(marker)?;
         Some(self.mutable_collections.generation(marker))
+    }
+
+    fn index_collection_keys(&mut self, marker: &str, step: usize) {
+        if let Some(marker) = self.direct_collection(marker).map(str::to_owned) {
+            self.mutable_collections.index_keys(&marker, step);
+        }
+    }
+
+    fn stayed_collection_keys(
+        &mut self,
+        marker: &str,
+    ) -> Option<std::collections::HashSet<String>> {
+        let marker = self.direct_collection(marker)?.to_owned();
+        self.mutable_collections.stayed_keys(&marker)
     }
 
     fn next_identity_run(&mut self) -> u64 {
@@ -32012,8 +32039,21 @@ impl<H: Host> Runtime<'_, H> {
                     if let Some(answer) = token.as_ref().and_then(|token| token.answer.clone()) {
                         return Ok(Some(answer));
                     }
-                    self.host
-                        .invoke_instance(&callback.target, &object, &values)?;
+                    // `Hashtable::new` over a map hashes its keys as `new`
+                    // does.
+                    let copied = matches!(
+                        callback.target.owner.as_str(),
+                        "java/util/concurrent/ConcurrentHashMap"
+                            | "java/util/concurrent/CopyOnWriteArraySet"
+                            | "java/util/Hashtable"
+                            | "java/util/WeakHashMap"
+                    ) && self
+                        .invoke_hash_collection(&callback.target, 0xb7, Some(&object), &mut values)?
+                        .is_some();
+                    if !copied {
+                        self.host
+                            .invoke_instance(&callback.target, &object, &values)?;
+                    }
                     if let Some(token) = token {
                         self.mod_count_after(token, &Value::Void)?;
                     }
@@ -32227,7 +32267,19 @@ impl<H: Host> Runtime<'_, H> {
                 return Ok(Some(answer));
             }
             self.note_string_intern(&callback.target, Some(&receiver));
-            let value = self.invoke_host_instance(&callback.target, &receiver, &rest)?;
+            // `m::get`, `set::addAll` on a collection that finds keys by
+            // value, as the direct call runs it (`value_keys.rs`).
+            let keyed = if self.host_collection_kind(&receiver).is_some()
+                && self.hash_table_kind(&receiver).is_none()
+            {
+                self.invoke_hash_collection(&callback.target, 0xb9, Some(&receiver), &mut rest)?
+            } else {
+                None
+            };
+            let value = match keyed {
+                Some(value) => value,
+                None => self.invoke_host_instance(&callback.target, &receiver, &rest)?,
+            };
             if let Some(token) = token {
                 self.mod_count_after(token, &value)?;
             }
@@ -42670,6 +42722,11 @@ impl<H: Host> Runtime<'_, H> {
         if self.uncertain_reachable(receiver, r).is_some()
             || self.uncertain_reachable(other, r).is_some()
         {
+            return None;
+        }
+        // A `ConcurrentHashMap`'s key set checks both ways round
+        // (`value_keys.rs`).
+        if self.host.is_chm_set(receiver) && self.holds_value_keys(receiver) {
             return None;
         }
         Some(
