@@ -958,7 +958,7 @@ impl<H: Host> Runtime<'_, H> {
     /// `getValue`, `setValue` (the immutable one throws) and `toString`
     /// answer from them. A call typed as `Map.Entry` on one reaches here too,
     /// before the host's entry model (`host_map_entry.rs`) counts the object.
-    fn invoke_simple_entry(
+    pub(crate) fn invoke_simple_entry(
         &mut self,
         r: &MethodRef,
         receiver: Option<&Value>,
@@ -1819,6 +1819,13 @@ impl<H: Host> Runtime<'_, H> {
                 return Ok(None);
             }
             let wrapped = args.first().cloned().unwrap_or(Value::Ref(None));
+            // A raw read of a file stream a filter was built over is not the filter's next
+            // byte in Java (the filter buffers), so such a read is counted (`io_read_guard`).
+            if let Some(inner) = expect_ref(&wrapped)
+                && crate::runtime::jar_object::key_class(inner) == Some("java/io/FileInputStream")
+            {
+                self.io_mem.wrap_input(inner);
+            }
             // The JVM's field is `FilterInputStream.in`; a subclass's own
             // `getfield in` resolves under its own name here, so both keys
             // hold the stream.

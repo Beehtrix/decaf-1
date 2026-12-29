@@ -156,8 +156,22 @@ const ROWS: &[(&str, Expect)] = &[
             "java/util/EventObject#toString()Ljava/lang/String;",
         ]),
     ),
-    ("jdkValueKeys", Counted(&["java/util/BitSet#<init>()V"; 2])),
-    ("jdkValueSuper", Counted(&["java/util/BitSet#<init>()V"; 2])),
+    (
+        "jdkValueKeys",
+        Counted(&[
+            "java/util/BitSet#<init>()V",
+            "java/util/BitSet#<init>()V",
+            "java/util/BitSet#equals(Ljava/lang/Object;)Z",
+        ]),
+    ),
+    (
+        "jdkValueSuper",
+        Counted(&[
+            "java/util/BitSet#<init>()V",
+            "java/util/BitSet#<init>()V",
+            "java/util/BitSet#equals(Ljava/lang/Object;)Z",
+        ]),
+    ),
     (
         "jdkSuperCallsBack",
         Counted(&[

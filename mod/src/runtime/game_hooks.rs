@@ -1361,6 +1361,17 @@ impl<H: Host> Host for GameHookHost<'_, H> {
         self.inner.collection_generation(marker)
     }
 
+    fn index_collection_keys(&mut self, marker: &str, step: usize) {
+        self.inner.index_collection_keys(marker, step)
+    }
+
+    fn stayed_collection_keys(
+        &mut self,
+        marker: &str,
+    ) -> Option<std::collections::HashSet<String>> {
+        self.inner.stayed_collection_keys(marker)
+    }
+
     fn next_identity_run(&mut self) -> u64 {
         self.inner.next_identity_run()
     }
@@ -1387,6 +1398,10 @@ impl<H: Host> Host for GameHookHost<'_, H> {
 
     fn reversed_view_source(&self, marker: &str) -> Option<String> {
         self.inner.reversed_view_source(marker)
+    }
+
+    fn is_reversed_view(&self, marker: &str) -> bool {
+        self.inner.is_reversed_view(marker)
     }
 
     fn collection_slice(&self, marker: &str) -> Option<&[Value]> {
@@ -1489,6 +1504,14 @@ impl<H: Host> Host for GameHookHost<'_, H> {
         self.inner.store_mod_stamp(marker, stamp)
     }
 
+    fn peak_size(&self, marker: &str) -> usize {
+        self.inner.peak_size(marker)
+    }
+
+    fn replace_peak_size(&mut self, marker: &str, size: usize) -> usize {
+        self.inner.replace_peak_size(marker, size)
+    }
+
     fn has_uncertain_collections(&self) -> bool {
         self.inner.has_uncertain_collections()
     }
@@ -1499,6 +1522,30 @@ impl<H: Host> Host for GameHookHost<'_, H> {
 
     fn mark_host_collection_uncertain(&mut self, marker: &str) {
         self.inner.mark_host_collection_uncertain(marker)
+    }
+
+    fn hold_unknown_contents(&mut self, marker: &str, list_class: &str, call: MethodRef) {
+        self.inner.hold_unknown_contents(marker, list_class, call)
+    }
+
+    fn unknown_contents_unmodifiable(&self, marker: &str) -> bool {
+        self.inner.unknown_contents_unmodifiable(marker)
+    }
+
+    fn unknown_contents(&self, marker: &str) -> Option<MethodRef> {
+        self.inner.unknown_contents(marker)
+    }
+
+    fn has_unknown_contents(&self) -> bool {
+        self.inner.has_unknown_contents()
+    }
+
+    fn clear_unknown_contents_of(&mut self, marker: &str) {
+        self.inner.clear_unknown_contents_of(marker)
+    }
+
+    fn note_unknown_append(&mut self, marker: &str) {
+        self.inner.note_unknown_append(marker)
     }
 
     fn mark_all_host_collections_uncertain(&mut self) {
@@ -1563,6 +1610,26 @@ impl<H: Host> Host for GameHookHost<'_, H> {
 
     fn store_list_iterator(&mut self, marker: &str, state: host_list_iterator::ListIter) {
         self.inner.store_list_iterator(marker, state)
+    }
+
+    fn note_view_sort(&mut self, marker: Option<String>) {
+        self.inner.note_view_sort(marker)
+    }
+
+    fn view_sort(&self, marker: &str) -> bool {
+        self.inner.view_sort(marker)
+    }
+
+    fn collections_equivalent(&mut self, marker: &str, moves_nothing: bool) -> Option<Value> {
+        self.inner.collections_equivalent(marker, moves_nothing)
+    }
+
+    fn collections_elements(&self, marker: &str) -> Option<Vec<Value>> {
+        self.inner.collections_elements(marker)
+    }
+
+    fn empty_list_copy(&mut self) -> Option<Value> {
+        self.inner.empty_list_copy()
     }
 
     fn sub_lists_of_any(&self) -> usize {
@@ -2583,6 +2650,7 @@ impl NativeJar {
                 io_writer_bytes: BTreeMap::new(),
                 io_stream_positions: BTreeMap::new(),
                 io_writer_charsets: BTreeMap::new(),
+                io_mem: Default::default(),
                 io_writer_sinks: BTreeMap::new(),
                 io_paths,
                 io_files,

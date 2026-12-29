@@ -815,7 +815,12 @@ impl<H: Host> Runtime<'_, H> {
     /// (constructor, static method, or virtual/interface override). Those must
     /// execute their bytecode rather than be swallowed as host collection reads.
     #[inline(never)]
-    fn resolves_to_jar_body(&self, r: &MethodRef, op: u8, receiver: Option<&Value>) -> bool {
+    pub(crate) fn resolves_to_jar_body(
+        &self,
+        r: &MethodRef,
+        op: u8,
+        receiver: Option<&Value>,
+    ) -> bool {
         match op {
             0xb7 | 0xb8 => self
                 .member_owner(&r.owner, &r.name, &r.descriptor)
@@ -853,6 +858,16 @@ impl<H: Host> Runtime<'_, H> {
         receiver: Option<&Value>,
         args: &[Value],
     ) -> Result<Option<Value>, NativeError> {
+        // A member of an unknown list reached through a method reference or
+        // another model, past `dispatch_unknown_arguments` (#745).
+        if self.host.has_unknown_contents()
+            && matches!(op, 0xb6 | 0xb9)
+            && let Some(receiver) = receiver
+            && !self.resolves_to_jar_body(r, op, Some(receiver))
+            && let Some(answer) = self.unknown_contents_member(r, receiver, args)?
+        {
+            return Ok(Some(answer));
+        }
         if !self.has_any_uncertain_collection() {
             return Ok(None);
         }

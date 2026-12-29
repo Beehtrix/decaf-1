@@ -36,7 +36,7 @@ use object_methods::Equality;
 
 /// Whether `AbstractMap.equals`/`AbstractSet.equals` catch `error`
 /// (`ClassCastException` and `NullPointerException` answer `false`).
-fn caught_by_abstract_equals(error: &NativeError) -> bool {
+pub(crate) fn caught_by_abstract_equals(error: &NativeError) -> bool {
     matches!(
         error,
         NativeError::UncaughtException { class, .. }
@@ -159,6 +159,9 @@ impl<H: Host> Runtime<'_, H> {
         element: &Value,
     ) -> Result<Option<bool>, NativeError> {
         let Some(kind) = self.hash_table_kind(collection) else {
+            if let Some(answer) = self.value_set_contains(collection, element) {
+                return answer;
+            }
             return self.argument_contains(collection, element);
         };
         let Some(marker) = expect_ref(collection).cloned() else {
@@ -179,7 +182,7 @@ impl<H: Host> Runtime<'_, H> {
     }
 
     /// `m.get(key)` on another map, for `AbstractMap.equals`.
-    fn other_map_get(
+    pub(crate) fn other_map_get(
         &mut self,
         map: &Value,
         key: &Value,
@@ -196,6 +199,9 @@ impl<H: Host> Runtime<'_, H> {
                 Lookup::Absent => Some((false, Value::Ref(None))),
                 Lookup::Unknown => None,
             });
+        }
+        if let Some(found) = self.value_map_get(map, key)? {
+            return Ok(found);
         }
         if !self.pure_equality(key) || !entries.iter().step_by(2).all(|k| self.pure_equality(k)) {
             return Ok(None);
@@ -676,19 +682,19 @@ impl<H: Host> Runtime<'_, H> {
         if kind.map {
             for pair in mine.chunks(2) {
                 let [key, value] = pair else { continue };
-                let Some((present, found)) = self.other_map_get(other, key)? else {
-                    return self.count_and_continue(r);
-                };
-                let equal = if *value == Value::Ref(None) {
-                    found == Value::Ref(None) && present
-                } else {
-                    // `catch (ClassCastException | NullPointerException)`:
-                    // `false`.
-                    match self.java_equals(value, &found) {
-                        Ok(equal) => equal,
-                        Err(error) if caught_by_abstract_equals(&error) => false,
-                        Err(error) => return Err(error),
+                // `catch (ClassCastException | NullPointerException)`: `false`, for the
+                // lookup as for the values' `equals`.
+                let equal = match self.other_map_get(other, key) {
+                    Ok(None) => return self.count_and_continue(r),
+                    Ok(Some((present, found))) if *value == Value::Ref(None) => {
+                        Ok(present && found == Value::Ref(None))
                     }
+                    Ok(Some((_, found))) => self.java_equals(value, &found),
+                    Err(error) => Err(error),
+                };
+                let equal = match equal {
+                    Err(error) if caught_by_abstract_equals(&error) => false,
+                    equal => equal?,
                 };
                 if !equal {
                     return Ok(Some(Value::Int(0)));

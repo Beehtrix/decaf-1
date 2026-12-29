@@ -891,6 +891,10 @@ impl<H: Host> Runtime<'_, H> {
             // A marker, or an object by its key (`jar_object.rs`).
             Value::Ref(Some(_)) | Value::Host(_) => {
                 let marker = expect_ref(value).map_or("", String::as_str);
+                // The elements of this list are not known.
+                if let Some(call) = self.unknown_contents_of(value) {
+                    return Err(NativeError::UnknownValueUsed { call });
+                }
                 // One EnumTypeAdapter name path serves values and map keys.
                 if let Some(name) = self.gson_enum_text(value) {
                     Some(format!("\"{}\"", style.escape(&name)))

@@ -175,10 +175,24 @@ fn array_list_remove_if_is_jdk_25s() {
     assert_exact(
         "array-list-remove-if-is-jdk-25s",
         &[
-            ("removeIfAdds", "CME[1, 2, 3, 7]"),
             ("removeIfPlain", "true|false|[1, 3, 5]"),
             ("removeIfThrows", "threw[1, 2, 3, 4]"),
         ],
+    );
+    // The list may have moved to a larger array, so what the predicate gets after the
+    // `add` is counted.
+    let fixture = fixture("array-list-remove-if-grows");
+    let mut host = fixture.jar.seed_host(StdHost::new());
+    assert_eq!(
+        fixture.text_on(&mut host, "removeIfAdds"),
+        "CME[1, 2, 3, 7]"
+    );
+    assert_eq!(
+        host.unknown_host_calls(),
+        [(
+            "java/util/ArrayList#removeIf(Ljava/util/function/Predicate;)Z".to_owned(),
+            1
+        )]
     );
 }
 

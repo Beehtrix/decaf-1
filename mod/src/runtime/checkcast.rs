@@ -198,10 +198,7 @@ impl<H: Host> Runtime<'_, H> {
         {
             return match verdict {
                 Some(true) => Ok(()),
-                Some(false) => Err(class_cast_exception(
-                    crate::runtime::jar_object::object_class(value).unwrap_or_default(),
-                    target,
-                )),
+                Some(false) => Err(class_cast_exception(&self.cast_source_class(value), target)),
                 None => self.count_cast(value, target),
             };
         }
@@ -314,10 +311,7 @@ impl<H: Host> Runtime<'_, H> {
         if let Some(verdict) = self.jdk_object_instance_of(value, target) {
             return match verdict {
                 Some(true) => Ok(()),
-                Some(false) => Err(class_cast_exception(
-                    crate::runtime::jar_object::object_class(value).unwrap_or_default(),
-                    target,
-                )),
+                Some(false) => Err(class_cast_exception(&self.cast_source_class(value), target)),
                 None => self.count_cast(value, target),
             };
         }
@@ -683,6 +677,17 @@ impl<H: Host> Runtime<'_, H> {
         !matches!(self.cast_verdict(value, target, None).0, Verdict::No)
     }
 
+    /// The class a `ClassCastException` names: the view class where one is
+    /// recorded for a list, else the class of the value.
+    fn cast_source_class(&self, value: &Value) -> String {
+        match self.host.sub_list_class(value).flatten() {
+            Some(class) => class,
+            None => crate::runtime::jar_object::object_class(value)
+                .unwrap_or_default()
+                .to_owned(),
+        }
+    }
+
     /// The concrete class of a host collection is intentionally omitted for a
     /// sub-list whose parent class is unknown. Its list interfaces remain
     /// exact, while `RandomAccess` still depends on that omitted class.
@@ -718,6 +723,16 @@ impl<H: Host> Runtime<'_, H> {
             "java/util/RandomAccess" => Some(Some(
                 crate::runtime::java_immutable::cast_supertypes(class).contains(&target),
             )),
+            // A synchronized list is no more than that, whatever it wraps.
+            _ if class.starts_with("java/util/Collections$Synchronized") => {
+                Some(Some(target == "java/io/Serializable"))
+            }
+            // Nor is a view one of the classes that store elements.
+            "java/util/ArrayList" | "java/util/LinkedList" | "java/util/Vector"
+                if mapped_class.as_ref().is_some_and(Option::is_some) =>
+            {
+                Some(Some(false))
+            }
             _ => None,
         }
     }

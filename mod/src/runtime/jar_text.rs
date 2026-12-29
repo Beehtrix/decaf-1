@@ -310,9 +310,12 @@ impl<H: Host> Runtime<'_, H> {
         {
             return Ok(Some(Value::Ref(Some(text))));
         }
-        self.host
-            .invoke_instance(&object_to_string(), value, &[])
-            .map(Some)
+        let text = self.host.invoke_instance(&object_to_string(), value, &[])?;
+        // The text of unknown contents is unknown for the same reason.
+        Ok(Some(match self.unknown_contents_of(value) {
+            Some(call) => unknown_value(&call),
+            None => text,
+        }))
     }
 
     /// `String.valueOf(value)` as text, for a runtime path that prints a

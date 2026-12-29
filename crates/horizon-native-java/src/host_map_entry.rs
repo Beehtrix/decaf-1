@@ -1108,7 +1108,23 @@ impl StdHost {
                     let (key, value) = self.map_entry_now(&state.handle.clone())?;
                     Some((entry_key, key, value))
                 });
-                return Taken::Key(node);
+                // `Hashtable` and `WeakHashMap` may have been asked with an
+                // equal key of another marker: then any node may be the one.
+                // A string or box is only its own marker unless the map
+                // indexes keys of other kinds.
+                let by_value = matches!(
+                    class_of_marker(map),
+                    "java/util/Hashtable" | "java/util/WeakHashMap"
+                ) && !args.first().is_some_and(|key| {
+                    matches!(key, Value::Ref(Some(_)) | Value::Boxed(_))
+                        && self
+                            .hash_tables
+                            .get(map)
+                            .is_none_or(|table| table.foreign.is_none())
+                });
+                if node.is_some() || !by_value {
+                    return Taken::Key(node);
+                }
             }
             Taken::All(
                 self.map_entries

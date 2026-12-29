@@ -171,11 +171,20 @@ impl<H: Host> Runtime<'_, H> {
             | "java/util/Stack"
             | "java/util/AbstractList$SubList"
             | "java/util/AbstractList$RandomAccessSubList"
-            | "java/util/ReverseOrderListView$Rand"
             | "java/util/ReverseOrderListView$SubList"
             | "java/util/ArrayList$SubList"
             | crate::array_views::CLASS => ABSTRACT_LIST,
             "java/util/concurrent/CopyOnWriteArrayList" => COPY_ON_WRITE,
+            // A reversed view can be modified only where its list can (an
+            // immutable list is the one kind with a view that cannot).
+            class if crate::sequenced::is_view_class(class) => {
+                let under = self.peel_reversed(marker);
+                return Some(HostList {
+                    rules: ABSTRACT_LIST,
+                    view: false,
+                    unmodifiable: self.host.collection_contents_fixed(&under),
+                });
+            }
             // The unmodifiable lists that own their elements, each the class
             // Java makes (`java_immutable.rs`). Only `List.of`/`List.copyOf`
             // build the JDK's null-hostile `List12`/`ListN`;
@@ -287,6 +296,11 @@ impl<H: Host> Runtime<'_, H> {
                 | "java/util/AbstractList$RandomAccessSubList"
                 | "java/util/Arrays$ArrayList"
         ) && !is_sub_list;
+        // A view iterates backwards: its `hasNext` is `cursor > 0`, so it
+        // checks before each element it started with and never after.
+        let view = self.host.is_reversed_view(&marker);
+        let array_range = array_range && !view;
+        let iterator = iterator || view;
         let checks = self.list_hash_mod_count(receiver);
         let expected = checks.then(|| self.capture_mod_count(receiver));
 
@@ -332,7 +346,9 @@ impl<H: Host> Runtime<'_, H> {
             if iterator {
                 let current_size = self.collection_elements(receiver)?.len();
                 let processed = index + 1;
-                let has_next = if class == "java/util/LinkedList" {
+                let has_next = if view {
+                    processed < elements.len()
+                } else if class == "java/util/LinkedList" {
                     processed < current_size
                 } else {
                     processed != current_size
@@ -1352,10 +1368,9 @@ impl<H: Host> Runtime<'_, H> {
         } else {
             list.rules
         };
-        // A reversed view's mutators write its list: `sequenced.rs`.
-        let reversed_view = expect_ref(receiver)
-            .is_some_and(|marker| self.host.reversed_view_source(marker).is_some());
-        let immutable = list.view || list.unmodifiable || reversed_view;
+        // A reversed view's removals are written back to its list, as
+        // `replace_mutable_collection` does for any view.
+        let immutable = list.view || list.unmodifiable;
         match (r.name.as_str(), r.descriptor.as_str(), args) {
             ("hashCode", "()I", []) => {
                 let Some(hash) = self.list_hash_code(receiver)? else {
@@ -1504,6 +1519,49 @@ impl<H: Host> Runtime<'_, H> {
             }
             _ => Ok(None),
         }
+    }
+
+    /// `remove(Object)`/`removeAll`/`retainAll` of `Collections.emptyList`,
+    /// `singletonList`, their `subList`s and the reversed views of those:
+    /// `AbstractCollection`'s, which throw only on an element to remove.
+    pub(crate) fn fixed_list_removal(
+        &mut self,
+        r: &MethodRef,
+        receiver: &Value,
+        args: &[Value],
+    ) -> Result<Option<Value>, NativeError> {
+        let [argument] = args else {
+            return Ok(None);
+        };
+        let removes = match (r.name.as_str(), r.descriptor.as_str()) {
+            ("remove", "(Ljava/lang/Object;)Z") => None,
+            ("removeAll", "(Ljava/util/Collection;)Z") => Some(true),
+            ("retainAll", "(Ljava/util/Collection;)Z") => Some(false),
+            _ => return Ok(None),
+        };
+        let Some(values) = expect_ref(receiver)
+            .map(|marker| self.peel_reversed(marker))
+            .and_then(|under| self.host.collections_elements(&under))
+        else {
+            return Ok(None);
+        };
+        let changes = match removes {
+            None => self.abstract_list_index_of(&values, argument)? >= 0,
+            Some(_) if *argument == Value::Ref(None) => return Err(null_pointer()),
+            Some(removes) => {
+                let Some(value) = values.first() else {
+                    return Ok(Some(Value::Int(0)));
+                };
+                match self.argument_contains(argument, value)? {
+                    Some(contained) => contained == removes,
+                    None => return self.host.unknown_operand_call(r).map(Some),
+                }
+            }
+        };
+        if changes {
+            return Err(crate::sequenced::unsupported());
+        }
+        Ok(Some(Value::Int(0)))
     }
 
     /// `ArrayDeque`'s `contains`/`remove(Object)`/`removeFirstOccurrence`
