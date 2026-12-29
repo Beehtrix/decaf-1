@@ -478,13 +478,10 @@ const CHECKS: &[(&str, &str, &[Check])] = &[
     (
         "java/util/concurrent/ConcurrentSkipListMap",
         MAP,
-        &[
-            null_text(
-                0,
-                r#"Cannot invoke "java.util.Map.entrySet()" because "m" is null"#,
-            ),
-            null_entry(0),
-        ],
+        &[null_text(
+            0,
+            r#"Cannot invoke "java.util.Map.entrySet()" because "m" is null"#,
+        )],
     ),
     (
         "java/util/concurrent/ConcurrentSkipListMap",
@@ -494,7 +491,7 @@ const CHECKS: &[(&str, &str, &[Check])] = &[
     (
         "java/util/concurrent/ConcurrentSkipListSet",
         COLLECTION,
-        &[null_text(0, COLLECTION_ITERATOR), null_element(0)],
+        &[null_text(0, COLLECTION_ITERATOR)],
     ),
     (
         "java/util/concurrent/ConcurrentSkipListSet",
@@ -1221,6 +1218,17 @@ impl<H: Host> Runtime<'_, H> {
         if called(DELAY_QUEUE, COLLECTION)
             && args[0] != Value::Ref(None)
             && self.overrides(DELAY_QUEUE, OFFER, receiver)?
+        {
+            return self.count_and_continue(r);
+        }
+        // The sorted model copies a skip list's source itself: it asks neither the source's
+        // `comparator()` nor, for a set, the copy's own `add`.
+        let sorted_set = called("java/util/concurrent/ConcurrentSkipListSet", SORTED_SET);
+        if (sorted_set || called("java/util/concurrent/ConcurrentSkipListMap", SORTED_MAP))
+            && (self.overrides_hook(&args[0], "comparator")
+                || (sorted_set
+                    && (self.overrides(&r.owner, ADD, receiver)?
+                        || self.overrides(&r.owner, ADD_ALL, receiver)?)))
         {
             return self.count_and_continue(r);
         }

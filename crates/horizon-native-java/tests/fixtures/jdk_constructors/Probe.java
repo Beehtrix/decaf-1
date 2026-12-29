@@ -1101,6 +1101,90 @@ public class Probe {
 
     // Counted: no model holds what Java's object does, or the names Java knows.
 
+    static class SkPlain {}
+
+    static class SkFiltered extends LinkedHashMap<Object, Object> {
+        SkFiltered() {
+            put("a", 1);
+            put("b", null);
+        }
+
+        @Override
+        public Set<Map.Entry<Object, Object>> entrySet() {
+            hit("entrySet");
+            Map<Object, Object> shown = new LinkedHashMap<>();
+            shown.put("a", 1);
+            return shown.entrySet();
+        }
+    }
+
+    static class SkAdding extends ConcurrentSkipListSet<Object> {
+        SkAdding(SortedSet<Object> source) {
+            super(source);
+        }
+
+        @Override
+        public boolean add(Object element) {
+            hit("add " + element);
+            return super.add(element);
+        }
+    }
+
+    static class SkCompared extends ConcurrentSkipListSet<Object> {
+        @Override
+        @SuppressWarnings("unchecked")
+        public Comparator<? super Object> comparator() {
+            hit("comparator");
+            return (Comparator<Object>) (Comparator<?>) Collections.reverseOrder();
+        }
+    }
+
+    static Map<Object, Object> mixedThenNull() {
+        Map<Object, Object> map = new LinkedHashMap<>();
+        map.put("a", 1);
+        map.put(2, 2);
+        map.put("b", null);
+        return map;
+    }
+
+    public static String skipSetMixedThenNull() {
+        return row(() -> new ConcurrentSkipListSet<Object>(Arrays.<Object>asList("a", 1, null)));
+    }
+
+    public static String skipSetPlainThenNull() {
+        return row(() -> new ConcurrentSkipListSet<Object>(Arrays.<Object>asList(new SkPlain(), null))
+                .size());
+    }
+
+    public static String skipSetNullFirst() {
+        return row(() -> new ConcurrentSkipListSet<Object>(Arrays.<Object>asList(null, "a")));
+    }
+
+    public static String skipMapMixedThenNull() {
+        return row(() -> new ConcurrentSkipListMap<>(mixedThenNull()));
+    }
+
+    public static String skipMapHiddenNull() {
+        return row(() -> new ConcurrentSkipListMap<>(new SkFiltered()));
+    }
+
+    public static String skipSetSortedCopyAdding() {
+        return row(() -> new SkAdding(
+                new ConcurrentSkipListSet<>(Arrays.<Object>asList("b", "a"))));
+    }
+
+    public static String skipSetSortedCopyComparator() {
+        return row(() -> {
+            SkCompared source = new SkCompared();
+            source.add("a");
+            source.add("b");
+            ConcurrentSkipListSet<Object> copy =
+                    new ConcurrentSkipListSet<>((SortedSet<Object>) source);
+            copy.add("c");
+            return copy;
+        });
+    }
+
     public static String sortedCopy() {
         return row(() -> new ConcurrentSkipListMap<>(new TreeMap<>(one())).size());
     }

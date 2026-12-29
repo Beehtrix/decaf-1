@@ -91,6 +91,13 @@ referenceText=toString -> T
 referenceRejects=-> threw java.lang.IllegalArgumentException
 referenceSorts=-> [a, b, c]
 referenceMessage=-> null / java.lang.Error: b
+skipSetMixedThenNull=-> threw java.lang.ClassCastException: class java.lang.String cannot be cast to class java.lang.Integer (java.lang.String and java.lang.Integer are in module java.base of loader 'bootstrap')
+skipSetPlainThenNull=-> threw java.lang.ClassCastException: class demo.Probe$SkPlain cannot be cast to class java.lang.Comparable (demo.Probe$SkPlain is in unnamed module of loader 'app'; java.lang.Comparable is in module java.base of loader 'bootstrap')
+skipSetNullFirst=-> threw java.lang.NullPointerException
+skipMapMixedThenNull=-> threw java.lang.ClassCastException: class java.lang.String cannot be cast to class java.lang.Integer (java.lang.String and java.lang.Integer are in module java.base of loader 'bootstrap')
+skipMapHiddenNull=entrySet -> {a=1}
+skipSetSortedCopyAdding=add a add b -> [a, b]
+skipSetSortedCopyComparator=comparator -> [c, b, a]
 sortedCopy=-> 1
 unknownCharset=-> true
 priorityNullElement=-> threw java.lang.NullPointerException: Cannot read field "value" because "anotherString" is null

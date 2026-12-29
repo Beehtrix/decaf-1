@@ -148,6 +148,29 @@ const COUNTED: &[(&str, &[&str])] = &[
             "java/util/LinkedHashSet#addAll(Ljava/util/Collection;)Z",
         ],
     ),
+    (
+        "skipSetPlainThenNull",
+        &["java/lang/Comparable#compareTo(Ljava/lang/Object;)I"],
+    ),
+    (
+        "skipMapHiddenNull",
+        &["java/util/concurrent/ConcurrentSkipListMap#<init>(Ljava/util/Map;)V"],
+    ),
+    (
+        "skipSetSortedCopyAdding",
+        &[
+            "java/lang/String#valueOf(Ljava/lang/Object;)Ljava/lang/String;",
+            "java/util/concurrent/ConcurrentSkipListSet#<init>(Ljava/util/SortedSet;)V",
+        ],
+    ),
+    (
+        "skipSetSortedCopyComparator",
+        &[
+            "java/lang/String#valueOf(Ljava/lang/Object;)Ljava/lang/String;",
+            "java/util/concurrent/ConcurrentSkipListSet#<init>(Ljava/util/SortedSet;)V",
+            "java/util/concurrent/ConcurrentSkipListSet#add(Ljava/lang/Object;)Z",
+        ],
+    ),
 ];
 
 #[test]
