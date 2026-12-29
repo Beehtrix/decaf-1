@@ -41,7 +41,7 @@
 //!   access order is tracked through the linked list and its access touches.
 
 use super::*;
-use hash_table::HashTable;
+use hash_table::{HashTable, Layout};
 use mod_count::{ModStamp, ModVerdict};
 use object_methods::Equality;
 
@@ -110,7 +110,7 @@ pub(crate) enum Lookup {
 /// Members whose answer does not depend on iteration order (with pure
 /// values: the modelled ones count themselves when an impure value would
 /// show the order).
-fn order_insensitive(name: &str) -> bool {
+pub(crate) fn order_insensitive(name: &str) -> bool {
     matches!(
         name,
         "<init>"
@@ -191,7 +191,11 @@ impl<H: Host> Runtime<'_, H> {
     /// has not seen the collection built (its entries put in list order).
     pub(crate) fn take_table(&mut self, marker: &str, kind: TableKind) -> HashTable {
         self.host.take_hash_table(marker).unwrap_or_else(|| {
-            let mut table = HashTable::new(None, 0.75);
+            let layout = match marker.split_once('#') {
+                Some(("java/util/concurrent/ConcurrentHashMap", _)) => Layout::Concurrent,
+                _ => Layout::HashMap,
+            };
+            let mut table = HashTable::laid_out(layout, None, 0.75);
             table.linked = kind.linked;
             table
         })
@@ -430,7 +434,7 @@ impl<H: Host> Runtime<'_, H> {
             return Ok(Some(item));
         };
         let counted = self.host.counted_unknown_calls();
-        let walked = self.table_lookup(table, key, Some(hash_table::spread(stored)))?;
+        let walked = self.table_lookup(table, key, Some(stored))?;
         if self.host.counted_unknown_calls() > counted {
             return Ok(None);
         }
@@ -627,6 +631,7 @@ impl<H: Host> Runtime<'_, H> {
             && let Some(map) = self.host.set_from_map_source(value)
         {
             self.resync_hash_table(&map)?;
+            self.laid_out_unknown(&map)?;
         }
         Ok(())
     }
@@ -671,7 +676,9 @@ impl<H: Host> Runtime<'_, H> {
                 tainted_argument = true;
                 continue;
             }
+            let arg = &self.root_map_of_view(arg.clone()).0;
             if self.hash_table_kind(arg).is_none() {
+                tainted_argument |= self.laid_out_unknown(arg)? == Some(true);
                 continue;
             }
             self.resync_hash_table(arg)?;
@@ -689,6 +696,14 @@ impl<H: Host> Runtime<'_, H> {
         }
         let Some(kind) = receiver_kind else {
             if tainted_argument && self.shows_argument_order(r) {
+                return self.count_and_continue(r);
+            }
+            // A wrapper walks the table behind it.
+            if let Some(receiver) = receiver.filter(|_| matches!(opcode, 0xb6 | 0xb7 | 0xb9))
+                && !order_insensitive(&r.name)
+                && self.root_map_of_view(receiver.clone()).0 != *receiver
+                && self.table_order_unknown(receiver)?
+            {
                 return self.count_and_continue(r);
             }
             // The maps and sets that are no `HashMap` (`value_keys.rs`).
@@ -754,17 +769,24 @@ impl<H: Host> Runtime<'_, H> {
             if table_kind_of(&r.owner).is_none() {
                 return Ok(None);
             }
+            // Its table is its own (`value_keys.rs`).
+            if r.owner == "java/util/concurrent/ConcurrentHashMap" {
+                return self.construct_laid_out(r, receiver, args);
+            }
             return self.construct_hash_collection(r, receiver, &marker, kind, args);
         }
+        self.resync_hash_table(receiver)?;
         if is_concurrent_hash_map
             && matches!(
                 r.name.as_str(),
                 "computeIfAbsent" | "computeIfPresent" | "compute" | "merge" | "replaceAll"
             )
         {
-            return self.invoke_concurrent_hash_map_callback(r, receiver, &marker, args);
+            let answer = self.invoke_concurrent_hash_map_callback(r, receiver, &marker, args);
+            // The table takes in each write before the next one changes it.
+            self.resync_hash_table(receiver)?;
+            return answer;
         }
-        self.resync_hash_table(receiver)?;
         if kind.map
             && matches!(
                 r.name.as_str(),
@@ -897,18 +919,8 @@ impl<H: Host> Runtime<'_, H> {
         {
             return Ok(None);
         }
-        if let Some(kind) = self.hash_table_kind(receiver) {
-            self.resync_hash_table(receiver)?;
-            let table = self.take_table(&marker, kind);
-            let unknown = table.order_unknown();
-            if unknown {
-                self.host
-                    .mark_nondeterministic("java-random-hash-collection-order");
-            }
-            self.host.store_hash_table(&marker, table);
-            if unknown {
-                self.host.unknown_operand_call(r)?;
-            }
+        if self.table_order_unknown(receiver)? {
+            self.host.unknown_operand_call(r)?;
         }
         let copy = self.host.invoke_instance(r, receiver, args)?;
         if let Some(copy) = expect_ref(&copy) {
@@ -916,6 +928,25 @@ impl<H: Host> Runtime<'_, H> {
             self.host.note_view_kind(copy, &r.name);
         }
         Ok(Some(Some(copy)))
+    }
+
+    /// Whether `value` is a hash collection walked in an order Java does not
+    /// fix, its list being put in order where it is known.
+    pub(crate) fn table_order_unknown(&mut self, value: &Value) -> Result<bool, NativeError> {
+        // A `Collections` wrapper is walked as the collection behind it is.
+        let value = &self.root_map_of_view(value.clone()).0;
+        let Some((kind, marker)) = self.hash_table_kind(value).zip(expect_ref(value)) else {
+            return Ok(self.laid_out_unknown(value)? == Some(true));
+        };
+        self.resync_hash_table(value)?;
+        let table = self.take_table(marker, kind);
+        let unknown = table.order_unknown();
+        self.host.store_hash_table(marker, table);
+        if unknown {
+            self.host
+                .mark_nondeterministic("java-random-hash-collection-order");
+        }
+        Ok(unknown)
     }
 
     /// Re-read every view copy of the map `marker` from it: a `keySet()`/
@@ -1210,6 +1241,7 @@ impl<H: Host> Runtime<'_, H> {
                         Some(unknown)
                     })
                     .unwrap_or(false);
+                let tainted = tainted || self.laid_out_unknown(&source)? == Some(true);
                 table.tainted |= tainted || self.random_order(&source);
                 if kind.map {
                     self.put_all(receiver, &mut table, &source)

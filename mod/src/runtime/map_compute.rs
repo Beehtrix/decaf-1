@@ -546,7 +546,13 @@ impl<H: Host> Runtime<'_, H> {
 
         // Short-circuit cases where JDK 25 never invokes the function.
         match name {
-            "computeIfAbsent" if old != null => return Ok(Some(old)),
+            "computeIfAbsent" if old != null => {
+                if keyed.is_some() && kind == OtherMapKind::ConcurrentHashMap {
+                    let kept = Some(old.clone());
+                    self.value_compute_store(map, held.as_ref(), key, hash, kept, true)?;
+                }
+                return Ok(Some(old));
+            }
             "computeIfPresent" if old == null => return Ok(Some(null)),
             "merge" if old == null => {
                 let val = incoming.cloned().unwrap_or(null.clone());
@@ -565,7 +571,14 @@ impl<H: Host> Runtime<'_, H> {
                         };
                         (held, hash) = again;
                     }
-                    self.value_compute_store(map, held.as_ref(), key, hash, Some(val.clone()))?;
+                    self.value_compute_store(
+                        map,
+                        held.as_ref(),
+                        key,
+                        hash,
+                        Some(val.clone()),
+                        true,
+                    )?;
                     return Ok(Some(val));
                 }
                 let mut live = self.collection_elements(map)?;
@@ -651,11 +664,13 @@ impl<H: Host> Runtime<'_, H> {
             // A `null` result removes, except `computeIfAbsent`'s and a
             // `Hashtable.compute` of a `null` value.
             let kept = new_val == null
+                && kind != OtherMapKind::ConcurrentHashMap
                 && (name == "computeIfAbsent"
                     || name == "compute" && old == null && kind == OtherMapKind::Hashtable);
             if !kept {
                 let stored = (new_val != null).then(|| new_val.clone());
-                self.value_compute_store(map, held.as_ref(), key, hash, stored)?;
+                let lengthens = name != "computeIfPresent";
+                self.value_compute_store(map, held.as_ref(), key, hash, stored, lengthens)?;
             }
             return Ok(Some(new_val));
         }
@@ -823,15 +838,13 @@ impl<H: Host> Runtime<'_, H> {
         marker: &str,
         args: &[Value],
     ) -> Result<Option<Value>, NativeError> {
-        let answer = if r.name == "replaceAll" {
+        // The table stays, with its size: the caller's `resync_hash_table`
+        // takes in what changed.
+        if r.name == "replaceAll" {
             self.other_map_replace_all_run(r, map, marker, OtherMapKind::ConcurrentHashMap, args)
         } else {
             self.other_map_compute(r, map, marker, OtherMapKind::ConcurrentHashMap, args)
-        };
-        // Drop any cached hash table mirror so the next `resync_hash_table`
-        // rebuilds cleanly from the updated entries.
-        let _ = self.host.take_hash_table(marker);
-        answer
+        }
     }
 
     /// `keySet().removeIf(Predicate)`, `values().removeIf(Predicate)`, and

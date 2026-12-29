@@ -90,6 +90,11 @@ impl<H: Host> Runtime<'_, H> {
             Some(receiver) if crate::runtime::jar_object::is_object(receiver) => receiver,
             _ => return Ok(None),
         };
+        // Asking for the order puts the list of the collection behind a wrapper
+        // in it, so it is asked before the values are read.
+        if r.name == "forEach" && self.table_order_unknown(receiver)? {
+            self.host.unknown_operand_call(r)?;
+        }
         let values = match runtime_collection_values(self.host, receiver) {
             Ok(values) => values,
             // A marker that is not a collection keeps the normal dispatch (a
@@ -107,7 +112,15 @@ impl<H: Host> Runtime<'_, H> {
             }
             ("forEach", "(Ljava/util/function/BiConsumer;)V") if map => {
                 let callback = args.first().cloned().unwrap_or(Value::Ref(None));
-                for pair in owned_values(&values)?.chunks(2) {
+                let values = owned_values(&values)?;
+                let mut pairs: Vec<&[Value]> = values.chunks(2).collect();
+                // `Hashtable` and `WeakHashMap` walk their bins the other way.
+                if let Some(order) = self.walked_forwards(receiver)?
+                    && order.len() == pairs.len()
+                {
+                    pairs = order.into_iter().map(|at| pairs[at]).collect();
+                }
+                for pair in pairs {
                     if let [key, value] = pair {
                         self.run_functional(
                             ACCEPT_ENTRY,

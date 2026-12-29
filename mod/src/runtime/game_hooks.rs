@@ -1496,6 +1496,10 @@ impl<H: Host> Host for GameHookHost<'_, H> {
         self.inner.synchronized_wrapped(value)
     }
 
+    fn properties_defaults_of(&self, marker: &str) -> Option<String> {
+        self.inner.properties_defaults_of(marker)
+    }
+
     fn mod_stamp(&self, marker: &str) -> mod_count::ModStamp {
         self.inner.mod_stamp(marker)
     }

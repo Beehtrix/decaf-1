@@ -615,7 +615,7 @@ impl<H: Host> Runtime<'_, H> {
             // again, so `e.equals(k)` runs for each earlier same-hash node.
             let marker = collection_item_marker(element);
             let walked = match table.stored_hash(&marker) {
-                Some(stored) => self.table_lookup(table, element, Some(hash_table::spread(stored))),
+                Some(stored) => self.table_lookup(table, element, Some(stored)),
                 None => Ok(Lookup::Found(element.clone())),
             };
             match walked {
