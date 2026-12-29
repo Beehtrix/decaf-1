@@ -176,15 +176,6 @@ const QUEUES: &[Queue] = &[
     },
 ];
 
-/// Whether `class` is a queue this module or `priority_queue.rs` answers for.
-pub(crate) fn is_queue_class(class: &str) -> bool {
-    queue_named(class).is_some()
-        || matches!(
-            class,
-            "java/util/PriorityQueue" | "java/util/concurrent/PriorityBlockingQueue"
-        )
-}
-
 fn queue_named(class: &str) -> Option<&'static Queue> {
     QUEUES.iter().find(|queue| queue.class == class)
 }
