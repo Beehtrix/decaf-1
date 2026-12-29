@@ -937,7 +937,7 @@ impl<H: Host> Runtime<'_, H> {
     ) -> Result<bool, NativeError> {
         let mine = self.collection_elements(this)?;
         let rules = list.rules;
-        let other_is_host_list = self.host_collection_kind(other) == Some(CollectionKind::List);
+        let other_is_host_list = self.compares_as_list(other);
         let equals_call = |owner: &str| MethodRef {
             owner: owner.into(),
             name: "equals".into(),

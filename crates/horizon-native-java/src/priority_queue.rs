@@ -1,4 +1,5 @@
-//! `java.util.PriorityQueue` as JDK 25 runs it.
+//! `java.util.PriorityQueue` (and `java.util.concurrent.PriorityBlockingQueue`
+//! where the two classes agree) as JDK 25 runs them.
 //!
 //! The host kept a priority queue as a FIFO list: `poll` answered the
 //! oldest element, not the least (`PriorityQueue<Ver>` of 2,1,9,5 polled
@@ -23,6 +24,36 @@
 
 use super::*;
 
+const PRIORITY_QUEUE: &str = "java/util/PriorityQueue";
+const PRIORITY_BLOCKING_QUEUE: &str = "java/util/concurrent/PriorityBlockingQueue";
+
+/// What `PriorityBlockingQueue`'s methods call on `this`.
+const BLOCKING_CALLS: blocking_queue::SelfCalls = &[
+    ("add/1", &["offer/1"]),
+    ("put/1", &["offer/1"]),
+    ("offer/3", &["offer/1"]),
+    ("remove/0", &["poll/0"]),
+    ("element/0", &["peek/0"]),
+    ("addAll/1", &["add/1", "offer/1"]),
+    ("containsAll/1", &["contains/1"]),
+    ("isEmpty/0", &["size/0"]),
+    ("iterator/0", &["toArray/0"]),
+    ("toString/0", &["toArray/0"]),
+    ("drainTo/1", &["drainTo/2"]),
+];
+
+/// The `NullPointerException` a `null` collection `c` gets, naming the method
+/// the JDK called on it.
+fn null_argument(method: &str) -> NativeError {
+    NativeError::UncaughtException {
+        class: "java/lang/NullPointerException".into(),
+        message: Some(format!(
+            "Cannot invoke \"{method}()\" because \"c\" is null"
+        )),
+        frame: None,
+    }
+}
+
 /// The queue's state for one call: its array and comparator (`None`:
 /// natural order).
 struct Heap {
@@ -32,6 +63,8 @@ struct Heap {
     receiver: Option<Value>,
     /// Its `modCount` when the call began (`mod_count.rs`).
     mc: mod_count::ModStamp,
+    /// True for `PriorityBlockingQueue` (snapshot bulk ops, no fail-fast CME).
+    blocking: bool,
 }
 
 fn thrown(class: &str) -> NativeError {
@@ -75,6 +108,35 @@ impl<H: Host> Runtime<'_, H> {
         }
         heap.es[k] = x;
         Ok(())
+    }
+
+    /// `offer(x)`. After an exception the queue has its old size.
+    fn heap_offer(&mut self, heap: &mut Heap, x: Value) -> Result<(), NativeError> {
+        if x == Value::Ref(None) {
+            return Err(thrown("java/lang/NullPointerException"));
+        }
+        let k = heap.es.len();
+        if k == 0 && heap.comparator.is_none() {
+            // Nothing to compare the first element with, but it is cast.
+            self.checkcast(&x, "java/lang/Comparable")?;
+        }
+        heap.es.push(x.clone());
+        let result = self.sift_up(heap, k, x);
+        if result.is_err() {
+            heap.es.truncate(k);
+        }
+        result
+    }
+
+    /// `poll()` of a queue that is not empty.
+    fn heap_poll(&mut self, heap: &mut Heap) -> Result<Value, NativeError> {
+        let result = heap.es[0].clone();
+        let x = heap.es.pop().unwrap_or(Value::Ref(None));
+        let n = heap.es.len();
+        if n > 0 {
+            self.sift_down(heap, 0, x, n)?;
+        }
+        Ok(result)
     }
 
     /// `siftDown(k, x)` over the first `n` elements.
@@ -141,13 +203,23 @@ impl<H: Host> Runtime<'_, H> {
         Ok(None)
     }
 
-    /// Whether `value` is a host `PriorityQueue` (or a jar subclass's row).
-    fn is_priority_queue(&self, value: &Value) -> bool {
-        self.host_collection_class(value).as_deref() == Some("java/util/PriorityQueue")
+    /// The priority-queue class of `value`, if it is a `PriorityQueue` or
+    /// `PriorityBlockingQueue` (or a jar subclass's row).
+    fn priority_queue_class(&self, value: &Value) -> Option<&'static str> {
+        match self.host_collection_class(value).as_deref() {
+            Some(PRIORITY_QUEUE) => Some(PRIORITY_QUEUE),
+            Some(PRIORITY_BLOCKING_QUEUE) => Some(PRIORITY_BLOCKING_QUEUE),
+            _ => None,
+        }
     }
 
-    /// The members of a `PriorityQueue`. `Ok(None)` leaves the call to the
-    /// rest of the dispatch.
+    /// Whether `value` is a host `PriorityQueue` or `PriorityBlockingQueue`.
+    pub(crate) fn is_priority_queue(&self, value: &Value) -> bool {
+        self.priority_queue_class(value).is_some()
+    }
+
+    /// The members of a `PriorityQueue` or `PriorityBlockingQueue`. `Ok(None)`
+    /// leaves the call to the rest of the dispatch.
     pub(crate) fn invoke_priority_queue(
         &mut self,
         r: &MethodRef,
@@ -159,14 +231,16 @@ impl<H: Host> Runtime<'_, H> {
             return Ok(None);
         };
         if r.name == "<init>" {
-            if r.owner != "java/util/PriorityQueue" {
-                return Ok(None);
-            }
-            return self.construct_priority_queue(receiver, args);
+            let owner = match r.owner.as_str() {
+                PRIORITY_QUEUE => PRIORITY_QUEUE,
+                PRIORITY_BLOCKING_QUEUE => PRIORITY_BLOCKING_QUEUE,
+                _ => return Ok(None),
+            };
+            return self.construct_priority_queue(owner, &r.descriptor, receiver, args);
         }
-        if !self.is_priority_queue(receiver) {
+        let Some(owner) = self.priority_queue_class(receiver) else {
             return Ok(None);
-        }
+        };
         let Some(marker) = expect_ref(receiver).cloned() else {
             return Ok(None);
         };
@@ -175,15 +249,90 @@ impl<H: Host> Runtime<'_, H> {
             comparator: self.host.collection_comparator(&marker),
             receiver: Some(receiver.clone()),
             mc: self.mod_stamp(&marker),
+            blocking: owner == PRIORITY_BLOCKING_QUEUE,
         };
         let before = heap.es.clone();
-        let result = self.priority_queue_member(r, receiver, &mut heap, args);
+        let mut result = Ok(None);
+        if heap.blocking {
+            let call = format!("{}/{}", r.name, args.len());
+            if self.self_call_overridden(BLOCKING_CALLS, receiver, &call) {
+                return self.host.unknown_operand_call(r).map(Some);
+            }
+            result = self.blocking_member(r, receiver, &mut heap, args);
+        }
+        if matches!(result, Ok(None)) {
+            result = self.priority_queue_member(r, receiver, &mut heap, args);
+        }
         // The array as it is now, even after a comparator threw mid-sift
         // (the JDK's array is left the same way).
         if heap.es != before {
             self.host.replace_mutable_collection(receiver, heap.es);
         }
         result
+    }
+
+    /// The members only `PriorityBlockingQueue` has. It is never full; a read
+    /// that would wait is counted.
+    fn blocking_member(
+        &mut self,
+        r: &MethodRef,
+        receiver: &Value,
+        heap: &mut Heap,
+        args: &[Value],
+    ) -> Result<Option<Value>, NativeError> {
+        match (r.name.as_str(), args) {
+            ("put", [element]) => {
+                self.heap_offer(heap, element.clone())?;
+                Ok(Some(Value::Void))
+            }
+            ("offer", [element, _, _]) => {
+                self.heap_offer(heap, element.clone())?;
+                Ok(Some(Value::Int(1)))
+            }
+            ("poll", [_, Value::Ref(None)]) => Err(NativeError::UncaughtException {
+                class: "java/lang/NullPointerException".into(),
+                message: Some(blocking_queue::NULL_UNIT.into()),
+                frame: None,
+            }),
+            ("take", []) | ("poll", [_, _]) if !heap.es.is_empty() => {
+                self.heap_poll(heap).map(Some)
+            }
+            ("poll", [Value::Long(time), _]) if *time <= 0 => Ok(Some(Value::Ref(None))),
+            ("take", []) | ("poll", [_, _]) => self.host.unknown_operand_call(r).map(Some),
+            ("remainingCapacity", []) => Ok(Some(Value::Int(i32::MAX))),
+            ("drainTo", [target, ..]) => {
+                if *target == Value::Ref(None) {
+                    return Err(thrown("java/lang/NullPointerException"));
+                }
+                if target == receiver {
+                    return Err(thrown("java/lang/IllegalArgumentException"));
+                }
+                let most = match args.get(1) {
+                    Some(Value::Int(most)) => usize::try_from(*most).unwrap_or(0),
+                    _ => usize::MAX,
+                }
+                .min(heap.es.len());
+                if most == 0 {
+                    return Ok(Some(Value::Int(0)));
+                }
+                let Some(room) = self.drain_room(target) else {
+                    return self.host.unknown_operand_call(r).map(Some);
+                };
+                let mut moved = Vec::with_capacity(most.min(room));
+                while moved.len() < most.min(room) {
+                    // Java hands the head over before it repairs the heap, and
+                    // a comparator may throw while it does.
+                    moved.push(heap.es[0].clone());
+                    if let Err(error) = self.heap_poll(heap) {
+                        let handed_over = moved.len();
+                        self.drain_into(target, moved, handed_over)?;
+                        return Err(error);
+                    }
+                }
+                self.drain_into(target, moved, most)
+            }
+            _ => Ok(None),
+        }
     }
 
     fn priority_queue_member(
@@ -196,12 +345,7 @@ impl<H: Host> Runtime<'_, H> {
         let boolean = |flag: bool| Some(Value::Int(i32::from(flag)));
         match (r.name.as_str(), r.descriptor.as_str(), args) {
             ("add" | "offer", "(Ljava/lang/Object;)Z", [element]) => {
-                if *element == Value::Ref(None) {
-                    return Err(thrown("java/lang/NullPointerException"));
-                }
-                let k = heap.es.len();
-                heap.es.push(element.clone());
-                self.sift_up(heap, k, element.clone())?;
+                self.heap_offer(heap, element.clone())?;
                 Ok(boolean(true))
             }
             ("poll" | "remove", "()Ljava/lang/Object;", []) => {
@@ -211,13 +355,7 @@ impl<H: Host> Runtime<'_, H> {
                     }
                     return Ok(Some(Value::Ref(None)));
                 }
-                let result = heap.es[0].clone();
-                let x = heap.es.pop().unwrap_or(Value::Ref(None));
-                let n = heap.es.len();
-                if n > 0 {
-                    self.sift_down(heap, 0, x, n)?;
-                }
-                Ok(Some(result))
+                self.heap_poll(heap).map(Some)
             }
             ("peek" | "element", "()Ljava/lang/Object;", []) => match heap.es.first() {
                 Some(first) => Ok(Some(first.clone())),
@@ -225,7 +363,10 @@ impl<H: Host> Runtime<'_, H> {
                 None => Ok(Some(Value::Ref(None))),
             },
             ("remove", "(Ljava/lang/Object;)Z", [element]) => {
-                match self.heap_index_of(heap, element)? {
+                let Some(found) = self.heap_search(r, heap, element)? else {
+                    return Ok(boolean(false));
+                };
+                match found {
                     Some(index) => {
                         self.remove_at(heap, index)?;
                         Ok(boolean(true))
@@ -233,9 +374,9 @@ impl<H: Host> Runtime<'_, H> {
                     None => Ok(boolean(false)),
                 }
             }
-            ("contains", "(Ljava/lang/Object;)Z", [element]) => {
-                Ok(boolean(self.heap_index_of(heap, element)?.is_some()))
-            }
+            ("contains", "(Ljava/lang/Object;)Z", [element]) => Ok(boolean(
+                self.heap_search(r, heap, element)?.flatten().is_some(),
+            )),
             ("containsAll", "(Ljava/util/Collection;)Z", [source]) => {
                 // `AbstractCollection.containsAll`: `contains(e)` for each of
                 // `c`'s elements, in `c`'s order.
@@ -256,7 +397,7 @@ impl<H: Host> Runtime<'_, H> {
                     return Ok(None);
                 }
                 for element in self.collection_elements(source)? {
-                    if self.heap_index_of(heap, &element)?.is_none() {
+                    if self.heap_search(r, heap, &element)?.flatten().is_none() {
                         return Ok(boolean(false));
                     }
                 }
@@ -281,15 +422,13 @@ impl<H: Host> Runtime<'_, H> {
                 }
                 let mut changed = false;
                 for element in self.collection_elements(source)? {
-                    if element == Value::Ref(None) {
-                        return Err(thrown("java/lang/NullPointerException"));
-                    }
-                    let k = heap.es.len();
-                    heap.es.push(element.clone());
-                    self.sift_up(heap, k, element)?;
+                    self.heap_offer(heap, element)?;
                     changed = true;
                 }
                 Ok(boolean(changed))
+            }
+            ("forEach", "(Ljava/util/function/Consumer;)V", [Value::Ref(None)]) => {
+                Err(thrown("java/lang/NullPointerException"))
             }
             ("forEach", "(Ljava/util/function/Consumer;)V", [action]) => {
                 // `for (i = 0, n = size; i < n; i++) action.accept(es[i])`,
@@ -304,7 +443,7 @@ impl<H: Host> Runtime<'_, H> {
                         || this.collection_elements(receiver)? != before)
                 };
                 for element in before.clone() {
-                    self.run_functional(
+                    if !self.run_functional(
                         (
                             "java/util/function/Consumer",
                             "accept",
@@ -312,17 +451,26 @@ impl<H: Host> Runtime<'_, H> {
                         ),
                         &action,
                         &[element],
-                    )?;
+                    )? {
+                        return self.host.unknown_operand_call(r).map(Some);
+                    }
                     if !counted && changed(self, heap)? {
                         self.host.unknown_operand_call(r)?;
                         counted = true;
                     }
                 }
                 let moved = changed(self, heap)?;
-                heap.es = self.collection_elements(receiver)?;
                 if moved {
+                    if heap.blocking {
+                        if !counted {
+                            self.host.unknown_operand_call(r)?;
+                        }
+                        return Ok(Some(Value::Void));
+                    }
+                    heap.es = self.collection_elements(receiver)?;
                     return Err(thrown("java/util/ConcurrentModificationException"));
                 }
+                heap.es = self.collection_elements(receiver)?;
                 Ok(Some(Value::Void))
             }
             (name @ ("removeAll" | "retainAll"), "(Ljava/util/Collection;)Z", [source]) => {
@@ -332,49 +480,81 @@ impl<H: Host> Runtime<'_, H> {
                 let retain = name == "retainAll";
                 let mut doomed = Vec::with_capacity(heap.es.len());
                 for element in heap.es.clone() {
-                    let Some(contained) = self.argument_contains(source, &element)? else {
+                    let Some(contained) = self.bulk_argument_contains(source, &element)? else {
                         return self.host.unknown_operand_call(r).map(Some);
                     };
                     doomed.push(contained != retain);
                 }
-                self.bulk_remove(heap, &doomed).map(boolean)
+                self.bulk_remove(r, heap, &doomed)
             }
             ("removeIf", "(Ljava/util/function/Predicate;)Z", [predicate]) => {
+                if *predicate == Value::Ref(None) {
+                    return Err(thrown("java/lang/NullPointerException"));
+                }
                 let mut doomed = Vec::with_capacity(heap.es.len());
                 for element in heap.es.clone() {
                     let test = self.apply_callback(predicate, std::slice::from_ref(&element))?;
                     doomed.push(matches!(test, Value::Int(flag) if flag != 0));
                 }
-                self.bulk_remove(heap, &doomed).map(boolean)
+                self.bulk_remove(r, heap, &doomed)
             }
             _ => Ok(None),
         }
     }
 
+    /// [`Self::heap_index_of`], `None` when an `equals` changed the queue:
+    /// counted, and the call leaves the queue as the `equals` made it.
+    fn heap_search(
+        &mut self,
+        r: &MethodRef,
+        heap: &mut Heap,
+        element: &Value,
+    ) -> Result<Option<Option<usize>>, NativeError> {
+        let marker = heap
+            .receiver
+            .as_ref()
+            .and_then(expect_ref)
+            .cloned()
+            .unwrap_or_default();
+        let generation = self.host.collection_generation(&marker);
+        let found = self.heap_index_of(heap, element)?;
+        if self.host.collection_generation(&marker) != generation {
+            self.host.unknown_operand_call(r)?;
+            return Ok(None);
+        }
+        Ok(Some(found))
+    }
+
     /// `bulkRemove`: drop the doomed elements, keep the rest in array order,
     /// and `heapify` when anything went.
-    fn bulk_remove(&mut self, heap: &mut Heap, doomed: &[bool]) -> Result<bool, NativeError> {
+    fn bulk_remove(
+        &mut self,
+        r: &MethodRef,
+        heap: &mut Heap,
+        doomed: &[bool],
+    ) -> Result<Option<Value>, NativeError> {
         // `if (modCount != expectedModCount) throw CME`, before compacting:
-        // a predicate that changed the queue leaves it as it made it.
+        // a predicate that changed a `PriorityQueue` leaves it as it made it.
+        // `PriorityBlockingQueue` does not throw CME and overwrites concurrent
+        // adds, so count instead when a callback mutated it.
         if let Some(receiver) = &heap.receiver {
             let live = self.collection_elements(receiver)?;
             let marker = expect_ref(receiver).cloned().unwrap_or_default();
             let verdict = self.mod_stamp(&marker).verdict(heap.mc);
             if live != heap.es || verdict == crate::mod_count::ModVerdict::Changed {
+                if heap.blocking {
+                    return self.host.unknown_operand_call(r).map(Some);
+                }
                 heap.es = live;
                 return Err(thrown("java/util/ConcurrentModificationException"));
             }
             if verdict == crate::mod_count::ModVerdict::Unknown {
-                // The predicate may have changed the queue's `modCount`.
-                self.host.unknown_operand_call(&MethodRef {
-                    owner: "java/util/PriorityQueue".into(),
-                    name: "removeIf".into(),
-                    descriptor: "(Ljava/util/function/Predicate;)Z".into(),
-                })?;
+                // The predicate may have changed the queue's state.
+                self.host.unknown_operand_call(r)?;
             }
         }
         if !doomed.contains(&true) {
-            return Ok(false);
+            return Ok(Some(Value::Int(0)));
         }
         let mut kept = Vec::with_capacity(heap.es.len());
         for (element, doomed) in heap.es.iter().zip(doomed) {
@@ -384,12 +564,14 @@ impl<H: Host> Runtime<'_, H> {
         }
         heap.es = kept;
         self.heapify(heap)?;
-        Ok(true)
+        Ok(Some(Value::Int(1)))
     }
 
     /// The constructors.
     fn construct_priority_queue(
         &mut self,
+        owner: &str,
+        descriptor: &str,
         receiver: &Value,
         args: &[Value],
     ) -> Result<Option<Value>, NativeError> {
@@ -397,7 +579,7 @@ impl<H: Host> Runtime<'_, H> {
             return Ok(None);
         };
         let empty = MethodRef {
-            owner: "java/util/PriorityQueue".into(),
+            owner: owner.into(),
             name: "<init>".into(),
             descriptor: "()V".into(),
         };
@@ -410,8 +592,16 @@ impl<H: Host> Runtime<'_, H> {
             {
                 (None, None, Some(other.clone()))
             }
-            [Value::Ref(None)] => return Err(thrown("java/lang/NullPointerException")),
-            [comparator] => (None, Some(comparator.clone()), None),
+            [Value::Ref(None)] if descriptor != "(Ljava/util/Comparator;)V" => {
+                let method = match descriptor {
+                    "(Ljava/util/PriorityQueue;)V" => "java.util.PriorityQueue.comparator",
+                    "(Ljava/util/SortedSet;)V" => "java.util.SortedSet.comparator",
+                    "(Ljava/util/Collection;)V" => "java.util.Collection.toArray",
+                    _ => return Err(thrown("java/lang/NullPointerException")),
+                };
+                return Err(null_argument(method));
+            }
+            [comparator] if owner == PRIORITY_QUEUE => (None, Some(comparator.clone()), None),
             _ => return Ok(None),
         };
         if capacity.is_some_and(|capacity| capacity < 1) {
@@ -431,7 +621,10 @@ impl<H: Host> Runtime<'_, H> {
         let sorted_set = self
             .host_collection_class(&source)
             .is_some_and(|class| crate::tree_map::is_sorted_set(&class));
-        let lent = if sorted_set || self.is_priority_queue(&source) {
+        // `PriorityQueue` and `PriorityBlockingQueue` lend comparators only to
+        // their own class, not to each other.
+        let same_class = self.priority_queue_class(&source) == Some(owner);
+        let lent = if sorted_set || same_class {
             self.host.collection_comparator(&source_marker)
         } else {
             None
@@ -446,12 +639,11 @@ impl<H: Host> Runtime<'_, H> {
             comparator: lent.clone(),
             receiver: None,
             mc: mod_count::ModStamp::default(),
+            blocking: owner == PRIORITY_BLOCKING_QUEUE,
         };
-        // A `SortedSet` is already in order; a `PriorityQueue` (exactly that
-        // class) is already a heap; anything else is heapified.
-        let already = sorted_set
-            || (self.is_priority_queue(&source)
-                && source_marker.starts_with("java/util/PriorityQueue#"));
+        // A `SortedSet` is already in order; a queue of the exact same class is
+        // already a heap; anything else is heapified.
+        let already = sorted_set || (same_class && source_marker.starts_with(&format!("{owner}#")));
         let result = if already {
             Ok(())
         } else {

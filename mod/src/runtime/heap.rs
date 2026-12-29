@@ -777,6 +777,7 @@ impl StdHost {
         self.item_lores.retain(|key, _| keep(key));
         self.item_required_features.retain(|key, _| keep(key));
         self.mod_stamps.retain(|key, _| keep(key));
+        self.queue_capacities.retain(|key, _| keep(key));
         self.peak_sizes.retain(|key, _| keep(key));
         self.uncertain_collections.retain(|key| keep(key));
         self.unknown_contents.retain(|key, _| keep(key));
@@ -2065,7 +2066,8 @@ pub(crate) fn collect(heap: &mut JavaHeap, host: &mut StdHost, extra: &[String])
                 }
             }
             if src & SRC_COLLECTIONS != 0
-                && let Some(elements) = host.mutable_collections.get(marker)
+                // The map's own `get`: tracing is not a read the program makes.
+                && let Some(elements) = (*host.mutable_collections).get(marker)
             {
                 for value in elements {
                     trace_value(value);
@@ -3333,6 +3335,7 @@ mod tests {
             "enumerations",
             "iterator_guards",
             "mod_stamps",
+            "queue_capacities",
             "peak_sizes",
             "uncertain_collections",
             "unknown_contents",

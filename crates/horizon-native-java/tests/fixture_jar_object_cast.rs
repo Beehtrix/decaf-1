@@ -42,12 +42,14 @@ fn expected(method: &str) -> &'static str {
 /// - `color`: a jar enum is an `Enum`, `Comparable` and `Serializable`;
 /// - `point`: a jar record is a `Record`, and nothing it does not declare;
 /// - `square`: a jar class with a JDK and a jar interface is both, and
-///   nothing else.
+///   nothing else;
+/// - `res`: a jar class with a JDK interface `jdk_closure.rs` has no row for
+///   (`Closeable`) is its superinterface, and nothing else.
 #[test]
 fn a_jar_object_casts_as_its_class_chain_says() {
     let fixture = javac_fixture::Fixture::build("jar-object-cast", SOURCES);
     let mut failures = Vec::new();
-    for method in ["klass", "myList", "color", "point", "square"] {
+    for method in ["klass", "myList", "color", "point", "square", "res"] {
         let mut host = fixture.jar.seed_host(horizon_native_java::StdHost::new());
         let answer = fixture.jar.invoke_method_with_args(
             "demo/Probe",
@@ -70,37 +72,6 @@ fn a_jar_object_casts_as_its_class_chain_says() {
         }
     }
     assert!(failures.is_empty(), "{}", failures.join("\n"));
-}
-
-/// A jar class implementing a JDK interface Java 25's table holds no row
-/// for (`Closeable`): whether it reaches the cast's type is not known here,
-/// so the cast and `instanceof` are counted, never a silent answer. Java 25
-/// answers `ok|ok|CCE(…)|TF`.
-#[test]
-fn a_chain_through_an_undescribed_jdk_interface_is_counted() {
-    let fixture = javac_fixture::Fixture::build("jar-object-cast-res", SOURCES);
-    let mut host = fixture.jar.seed_host(horizon_native_java::StdHost::new());
-    let answer = fixture.jar.invoke_method_with_args(
-        "demo/Probe",
-        "res",
-        "()Ljava/lang/String;",
-        None,
-        &[],
-        &mut host,
-    );
-    let text = match answer {
-        Ok(horizon_native_java::Value::Ref(Some(text))) => text,
-        other => format!("{other:?}"),
-    };
-    let unknown = host.unknown_host_calls();
-    let counted = |call: &str| unknown.iter().any(|(counted, _)| counted.starts_with(call));
-    assert!(
-        text == expected("res")
-            || (counted("java/lang/AutoCloseable#<checkcast>")
-                && counted("java/lang/AutoCloseable#<instanceof>")
-                && counted("java/lang/Runnable#<checkcast>")),
-        "{text} {unknown:?}"
-    );
 }
 
 /// A jar class whose superclass the jar leaves out (`missing.UnheldBase
