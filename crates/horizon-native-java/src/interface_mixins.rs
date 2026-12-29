@@ -297,6 +297,10 @@ struct MixinClassMeta {
     /// Targets the class is actually applied to (config, side and plugin gate
     /// passed): the targets its methods are merged into at runtime.
     applied_targets: BTreeSet<String>,
+    /// Targets the config gate passes to a class this interpreter cannot model
+    /// as applied (interface-injection `@Mixin` with an unrunnable initializer):
+    /// real Mixin merges the class there, so a lookup caller made in it is unknown.
+    unknown_targets: BTreeSet<String>,
     active_interface_targets: BTreeSet<String>,
     added_instance_fields: BTreeSet<(String, String)>,
     shadow_fields: BTreeSet<(String, String)>,
@@ -2803,6 +2807,12 @@ impl<H: Host> Runtime<'_, H> {
     /// or plugin gate keeps off its target is an ordinary class: it is its own
     /// caller when the runtime holds it.
     pub(crate) fn lookup_caller_class(&self, frame_class: &str) -> Option<String> {
+        // Inside a config plugin session class loads pass through and a plugin
+        // can run a source `@Mixin` class's static method: the executing class
+        // is the source, never its target.
+        if crate::mixin_plugins::running_config_plugins() {
+            return self.class(frame_class).map(|_| frame_class.to_owned());
+        }
         let index = self.runtime_mixin_index();
         if let Some(meta) = index.meta.get(frame_class) {
             if meta.invalid.is_some() {
@@ -2810,6 +2820,7 @@ impl<H: Host> Runtime<'_, H> {
             }
             return match meta.targets.as_slice() {
                 [target] if meta.applied_targets.contains(target) => Some(target.clone()),
+                [target] if meta.unknown_targets.contains(target) => None,
                 [_] => self.class(frame_class).map(|_| frame_class.to_owned()),
                 _ => None,
             };
@@ -2824,7 +2835,7 @@ impl<H: Host> Runtime<'_, H> {
                 if meta.invalid.is_some() || !matches!(meta.targets.as_slice(), [_]) {
                     return None;
                 }
-                if !meta.applied_targets.is_empty() {
+                if !meta.applied_targets.is_empty() || !meta.unknown_targets.is_empty() {
                     return None;
                 }
                 break;
@@ -3289,6 +3300,7 @@ impl RuntimeMixinIndex {
         };
         let is_interface_injection = !details.is_interface && !details.interfaces.is_empty();
         let mut applied_targets = BTreeSet::new();
+        let mut unknown_targets = BTreeSet::new();
         let mut active_interface_targets = BTreeSet::new();
         // A class real Mixin rejects (`InvalidMixinException`) is applied to no target:
         // it adds no interface, takes no part in type checks or dispatch, and appends no
@@ -3311,6 +3323,12 @@ impl RuntimeMixinIndex {
             // and config-less host-game mixins discoverable.
             let applied =
                 config_active && !(is_interface_injection && details.unrunnable_initializer);
+            // Real Mixin applies an interface-injection Mixin this interpreter
+            // cannot model (unrunnable initializer), so a `MethodHandles.lookup()`
+            // made in its frames has no exact caller.
+            if config_active && is_interface_injection && details.unrunnable_initializer {
+                unknown_targets.insert(target.clone());
+            }
             let (include_in_by_target, include_in_interface_dispatch) = if reg.is_primary {
                 if is_external_host_game_target && is_interface_injection {
                     // Host-game-object interface-injection Mixins are always strictly
@@ -3361,6 +3379,7 @@ impl RuntimeMixinIndex {
             MIXIN_META.intern(MixinClassMeta {
                 targets: details.targets,
                 applied_targets,
+                unknown_targets,
                 active_interface_targets,
                 added_instance_fields: details.added_instance_fields,
                 shadow_fields: details.shadow_fields,

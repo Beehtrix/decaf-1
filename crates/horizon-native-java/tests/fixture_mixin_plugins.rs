@@ -628,6 +628,65 @@ public abstract class Base implements IMixinConfigPlugin {
     );
 }
 
+/// During `run_config_plugins` class loads pass through: a plugin can run a
+/// static method on a source `@Mixin` class of another config, and the
+/// executing class is that source, not the mixin's target.
+#[test]
+fn lookup_in_a_mixin_called_from_a_plugin_session_names_the_source_class() {
+    let base = "package demo;
+import java.util.*;
+import org.objectweb.asm.tree.ClassNode;
+import org.spongepowered.asm.mixin.extensibility.*;
+public abstract class Base implements IMixinConfigPlugin {
+    public String getRefMapperConfig() { return null; }
+    public boolean shouldApplyMixin(String target, String mixin) { return true; }
+    public void acceptTargets(Set<String> mine, Set<String> others) {}
+    public List<String> getMixins() { return null; }
+    public void preApply(String t, ClassNode n, String m, IMixinInfo i) {}
+    public void postApply(String t, ClassNode n, String m, IMixinInfo i) {}
+}
+";
+    let plugin = "package demo;
+public class CallerPlugin extends Base {
+    public void onLoad(String mixinPackage) { Main.SEEN = demo.mixin.LeaveMixin.caller(); }
+    public boolean shouldApplyMixin(String target, String mixin) {
+        return \"demo.mixin.LeaveMixin\".equals(Main.SEEN) && mixin.endsWith(\".LeaveMixin\");
+    }
+}
+";
+    let mixin = "package demo.mixin;
+import net.minecraft.server.players.PlayerList;
+import org.spongepowered.asm.mixin.Mixin;
+@Mixin(PlayerList.class) public class LeaveMixin {
+    public static String caller() {
+        return java.lang.invoke.MethodHandles.lookup().toString();
+    }
+}
+";
+    let main = "package demo;\npublic final class Main { public static String SEEN; }\n";
+    let fixture = Fixture::build(
+        "plugin-session-lookup",
+        &[
+            ("demo/Base.java", base),
+            ("demo/CallerPlugin.java", plugin),
+            ("demo/mixin/LeaveMixin.java", mixin),
+        ],
+        &[("caller.mixins.json", "demo.CallerPlugin", &["LeaveMixin"])],
+        main,
+    );
+    let jar = fixture.load();
+    let weave = jar.plan_load_time_weave_with_game_hooks(MixinSide::Server);
+    let [report] = weave.config_plugins.as_slice() else {
+        panic!("one session: {:#?}", weave.config_plugins);
+    };
+    assert_eq!(report.refused, None);
+    assert_eq!(
+        (report.applied, report.declined),
+        (1, 0),
+        "the plugin must see its source class as the lookup caller: {report:#?}"
+    );
+}
+
 /// What Java 25 printed for `DAZZLECONF_MAIN`'s `onInitialize` (`RESULT`).
 const DAZZLECONF_JAVA: &str = "0[];1[java.lang.Integer=ints]";
 
