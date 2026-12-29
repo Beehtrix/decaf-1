@@ -1301,3 +1301,94 @@ Others.varySetRemove=true true
 Others.varySetRetainAll=true true
 Others.varyCopyPollFirst={d=2}
 Others.varyCopyPollLast={b=1}
+Others.copyGet_a=null | ab 
+Others.copyGet_b=1 | bb 
+Others.copyGet_c=null | cb 
+Others.copyContainsKey_a=false | ab 
+Others.copyContainsKey_b=true | bb 
+Others.copyContainsKey_c=false | cb 
+Others.copyPutIfAbsent_a=null | ab 
+Others.copyPutIfAbsent_b=1 | bb 
+Others.copyPutIfAbsent_c=null | cb 
+Others.copyPut_a=null | ab 
+Others.copyPut_b=1 | bb 
+Others.copyPut_c=null | cb 
+Others.copyRemove_a=null | ab 
+Others.copyRemove_b=1 | bb 
+Others.copyRemove_c=null | cb 
+Others.copyRemove2_a=false | ab 
+Others.copyRemove2_b=false | bb 
+Others.copyRemove2_c=false | cb 
+Others.copyReplace_a=null | ab 
+Others.copyReplace_b=1 | bb 
+Others.copyReplace_c=null | cb 
+Others.copyReplace3_a=false | ab 
+Others.copyReplace3_b=true | bb 
+Others.copyReplace3_c=false | cb 
+Others.copyComputeIfAbsent_a=7 | ab ab 
+Others.copyComputeIfAbsent_b=1 | bb 
+Others.copyComputeIfAbsent_c=7 | cb cb 
+Others.copyComputeIfPresent_a=null | ab 
+Others.copyComputeIfPresent_b=7 | bb 
+Others.copyComputeIfPresent_c=null | cb 
+Others.copyCompute_a=7 | ab ab 
+Others.copyCompute_b=7 | bb 
+Others.copyCompute_c=7 | cb cb 
+Others.copyMerge_a=7 | ab ab 
+Others.copyMerge_b=8 | bb 
+Others.copyMerge_c=7 | cb cb 
+Others.copyCeiling_a=b | ab 
+Others.copyCeiling_b=b | bb 
+Others.copyCeiling_c=null | cb 
+Others.copyFloor_a=null | ab 
+Others.copyFloor_b=b | bb 
+Others.copyFloor_c=b | cb 
+Others.copyHigher_a=b | ab 
+Others.copyHigher_b=null | bb 
+Others.copyHigher_c=null | cb 
+Others.copyLower_a=null | ab 
+Others.copyLower_b=null | bb 
+Others.copyLower_c=b | cb 
+Others.copyEntryContains_a=false | ab 
+Others.copyEntryContains_b=true | bb 
+Others.copyEntryContains_c=false | cb 
+Others.copyGetOrDefault_a=0 | ab 
+Others.copyGetOrDefault_b=1 | bb 
+Others.copyGetOrDefault_c=0 | cb 
+Others.copyKeyContains_a=false | ab 
+Others.copyKeyContains_b=true | bb 
+Others.copyKeyContains_c=false | cb 
+Others.copyCeilingEntry_a=b=1 | ab 
+Others.copyCeilingEntry_b=b=1 | bb 
+Others.copyCeilingEntry_c=null | cb 
+Others.copyComputeNull_a=null | ab 
+Others.copyComputeNull_b=null | bb bb 
+Others.copyComputeNull_c=null | cb 
+Others.copyMergeNull_a=7 | ab ab 
+Others.copyMergeNull_b=null | bb bb 
+Others.copyMergeNull_c=7 | cb cb 
+Others.copyComputeIfPresentNull_a=null | ab 
+Others.copyComputeIfPresentNull_b=null | bb bb 
+Others.copyComputeIfPresentNull_c=null | cb 
+Others.copyPollFirst1=b=1 | 
+Others.copyPollLast1=b=1 | 
+Others.copyFirstKey1=bb | 
+Others.copyContainsAll1=true | bb bb 
+Others.copyRemoveAll1=true | bb 
+Others.copyPutAll1=2 | cb 
+Others.copyEquals1=true | bb 
+Others.copyRemoveIf1=true | bb 
+Others.copyEntryRemoveIf1=true | bb 
+Others.copyKeyRemoveIf1=true | bb 
+Others.copyIterRemove1=true | bb 
+Others.copyRemovePutGet1=1null2 | bb cc cc 
+Others.copyPutThenGet1={b=1, c=2}
+Others.copyPollFirst2=b=1 {d=2} | 
+Others.copyPollLast2=d=2 1 | 
+Others.copyPollFirst3=b=1 {d=2, f=3} | 
+Others.copyPollLast3=f=3 2 | 
+Others.copyPollFirst4=b=1 {d=2, f=3, h=4} | bh 
+Others.copyPollLast4=h=4 3 | 
+Others.copyPollBoth3=b=1 f=3 d=2 null | 
+Others.copyPollAfterLast4=h=4 b=1 f=3 d=2 | 
+Others.copyPutThenPoll2={d=2, z=1}

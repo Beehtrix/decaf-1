@@ -141,8 +141,12 @@ Others.varyValuesRemoveIf
 Others.varySetAdd
 Others.varySetRemove
 Others.varySetRetainAll
-Others.varyCopyPollFirst
-Others.varyCopyPollLast
 Equality.skip_entrySetEquals
 Others.orDef
 Others.countTwo
+Others.copyPollFirst4
+Others.copyIterRemove1
+Others.copyPutThenGet1
+Others.copyPutThenPoll2
+Others.copyRemoveAll1
+Others.copyRemovePutGet1

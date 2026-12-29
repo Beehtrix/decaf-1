@@ -67,6 +67,21 @@ impl Walk {
     }
 }
 
+/// The index levels of a skip list, as far as they are known.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+enum Levels {
+    /// Drawn at random by an insertion, or not those of a copy seen being made: how
+    /// often JDK 25 asks the comparator then varies, or is not modelled.
+    #[default]
+    Unknown,
+    /// None: copied from a sorted map of three keys at most, with nothing inserted
+    /// since. A walk goes from node to node and asks the same on every run.
+    Flat,
+    /// Copied from a sorted map of four keys, with nothing inserted since: the last key
+    /// alone is indexed, and unlinking it asks nothing and leaves the list flat.
+    LastOfFour,
+}
+
 /// One node: its key and links.
 #[derive(Clone, Debug, PartialEq)]
 struct Node {
@@ -107,6 +122,8 @@ pub struct RedBlackTree {
     synced: Option<u64>,
     /// The list is a skip list.
     skip: bool,
+    /// The index levels, of a skip list.
+    levels: Levels,
     /// Whether comparing only answers, as read for keys of one class.
     quiet: std::cell::OnceCell<(Option<String>, bool)>,
     /// How many of `nodes` are in the tree.
@@ -184,6 +201,8 @@ impl RedBlackTree {
         self.mod_count += 1;
         self.clock += 1;
         self.last_insertion = self.clock;
+        // An insertion draws levels.
+        self.levels = Levels::Unknown;
         self.followed_by.clear();
         self.by_key
             .entry(collection_item_marker(&key))
@@ -1461,8 +1480,17 @@ impl<H: Host> Runtime<'_, H> {
                     "pollFirstEntry" | "pollLastEntry" | "pollFirst" | "pollLast"
                 ) {
                     // Unlinking what was taken may compare, once there are levels.
-                    if !tree.one_key() {
+                    let silent = match tree.levels {
+                        Levels::Unknown => tree.one_key(),
+                        Levels::Flat => true,
+                        Levels::LastOfFour => {
+                            tree.live == 4 && matches!(name, "pollLastEntry" | "pollLast")
+                        }
+                    };
+                    if !silent {
                         self.note_skip_order(tree, comparator, &key)?;
+                    } else if tree.levels == Levels::LastOfFour {
+                        tree.levels = Levels::Flat;
                     }
                     values.remove(&collection_item_marker(&key));
                     tree.delete_entry(node);
@@ -1723,6 +1751,11 @@ impl<H: Host> Runtime<'_, H> {
             }
             let keys: Vec<Value> = incoming.iter().step_by(2).cloned().collect();
             let mut tree = RedBlackTree::build_from_sorted(&keys);
+            tree.levels = match keys.len() {
+                0..=3 => Levels::Flat,
+                4 => Levels::LastOfFour,
+                _ => Levels::Unknown,
+            };
             let values: BTreeMap<String, Value> = incoming
                 .chunks(2)
                 .map(|pair| {

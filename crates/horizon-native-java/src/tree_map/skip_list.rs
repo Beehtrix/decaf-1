@@ -873,15 +873,16 @@ impl<H: Host> Runtime<'_, H> {
         found
     }
 
-    /// Insert `key`, which is not in the map, and put the tree back.
-    fn skip_insert(
+    /// `putIfAbsent` as one walk, which finds `key` or the place for it: `None` when
+    /// `value` went in and the tree was put back, else the tree and the value kept.
+    fn skip_put_if_absent(
         &mut self,
         call: &SkipCall,
         mut tree: RedBlackTree,
         values: &mut Values,
         key: &Value,
         value: &Value,
-    ) -> Result<(), NativeError> {
+    ) -> Result<Option<(RedBlackTree, Value)>, NativeError> {
         let placed = match self.tree_search(&tree, call.comparator, key, Walk::Insert) {
             // The first key is compared with itself.
             Ok(Ok(None)) => self
@@ -891,7 +892,10 @@ impl<H: Host> Runtime<'_, H> {
                 tree.add_entry(key.clone(), parent, left);
                 Ok(())
             }
-            Ok(Err(_)) => Ok(()),
+            Ok(Err(node)) => {
+                let kept = value_of(values, &tree.node(node).key);
+                return Ok(Some((tree, kept)));
+            }
             Err(error) => Err(error),
         };
         if let Err(error) = placed {
@@ -901,7 +905,7 @@ impl<H: Host> Runtime<'_, H> {
         values.insert(collection_item_marker(key), value.clone());
         self.write_tree(call.receiver, &mut tree, true, values);
         self.host.store_red_black_tree(call.marker, tree);
-        Ok(())
+        Ok(None)
     }
 
     /// `computeIfAbsent`: `get`, the function, `putIfAbsent`.
@@ -931,12 +935,10 @@ impl<H: Host> Runtime<'_, H> {
             self.host.store_red_black_tree(call.marker, tree);
             return Ok(Some(NULL));
         }
-        if let Some(node) = self.skip_find(call, &tree, key, Walk::Insert)? {
-            let kept = value_of(&values, &tree.node(node).key.clone());
+        if let Some((tree, kept)) = self.skip_put_if_absent(call, tree, &mut values, key, &value)? {
             self.host.store_red_black_tree(call.marker, tree);
             return Ok(Some(kept));
         }
-        self.skip_insert(call, tree, &mut values, key, &value)?;
         Ok(Some(value))
     }
 
@@ -965,7 +967,8 @@ impl<H: Host> Runtime<'_, H> {
                     return Ok(Some(NULL));
                 }
                 (TreeCallback::Merge, None) => {
-                    self.skip_insert(call, tree, &mut values, key, &args[1])?;
+                    // No callback ran since the walk: the key is still absent.
+                    self.skip_put_if_absent(call, tree, &mut values, key, &args[1])?;
                     return Ok(Some(args[1].clone()));
                 }
                 (TreeCallback::Merge, Some(_)) => [old.clone(), args[1].clone()],
@@ -983,10 +986,12 @@ impl<H: Host> Runtime<'_, H> {
                     self.host.store_red_black_tree(call.marker, tree);
                     return Ok(Some(NULL));
                 }
-                if self.skip_find(call, &tree, key, Walk::Insert)?.is_none() {
-                    self.skip_insert(call, tree, &mut values, key, &value)?;
+                let Some((live, _)) =
+                    self.skip_put_if_absent(call, tree, &mut values, key, &value)?
+                else {
                     return Ok(Some(value));
-                }
+                };
+                tree = live;
                 continue;
             };
             if value == NULL {

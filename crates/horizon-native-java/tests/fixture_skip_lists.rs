@@ -113,7 +113,7 @@ fn rows(walks: bool) -> Vec<(&'static str, &'static str)> {
 fn members_and_views_answer_as_jdk_25() {
     let counted: Vec<&str> = COUNTED.lines().collect();
     let rows = rows(false);
-    assert_eq!((rows.len(), counted.len()), (543, 148));
+    assert_eq!((rows.len(), counted.len()), (634, 152));
     check(&rows, |row, java, answer| {
         if counted.contains(&row) {
             answer.counted.is_empty()

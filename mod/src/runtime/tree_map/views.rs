@@ -289,13 +289,14 @@ impl<H: Host> Runtime<'_, H> {
         at: usize,
         walk: Walk,
     ) -> Result<i32, NativeError> {
-        // With one key ever, how often Java asks shows in the answer of this one step.
+        // With one key ever, how often Java asks shows in the answer of this one step:
+        // once on a flat list, else as its levels make it.
         let one_key = tree.one_key();
         if !one_key && tree.root == Some(at) {
             self.note_skip_order(tree, comparator, key)?;
         }
         let cmp = self.tree_compare(comparator, key, &tree.node(at).key.clone())?;
-        if one_key && !walk.asks_once(cmp.cmp(&0)) {
+        if one_key && tree.levels != Levels::Flat && !walk.asks_once(cmp.cmp(&0)) {
             self.note_skip_order(tree, comparator, key)?;
         }
         Ok(cmp)
