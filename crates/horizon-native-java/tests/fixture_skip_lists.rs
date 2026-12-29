@@ -109,8 +109,25 @@ fn rows(walks: bool) -> Vec<(&'static str, &'static str)> {
         .collect()
 }
 
+/// A debug build's interpreter frames are large. On the default 2 MiB test thread a row that
+/// compares keys inside a lambda sits at the frame bound (`frame_bound.rs`), and with the
+/// default debuginfo, as CI builds, the host call below the last admitted frame overflowed the
+/// thread. The rows run on a roomy thread, as `fixture_callbacks_rc261` does.
+fn roomy(rows: fn()) {
+    std::thread::Builder::new()
+        .stack_size(64 << 20)
+        .spawn(rows)
+        .unwrap()
+        .join()
+        .unwrap();
+}
+
 #[test]
 fn members_and_views_answer_as_jdk_25() {
+    roomy(members_and_views);
+}
+
+fn members_and_views() {
     let counted: Vec<&str> = COUNTED.lines().collect();
     let rows = rows(false);
     assert_eq!((rows.len(), counted.len()), (634, 153));
@@ -127,6 +144,10 @@ fn members_and_views_answer_as_jdk_25() {
 /// that was removed while another was inserted is not known, and counted: never a wrong answer.
 #[test]
 fn walks_over_a_changing_list_answer_as_jdk_25_or_count() {
+    roomy(walks_over_a_changing_list);
+}
+
+fn walks_over_a_changing_list() {
     let rows = rows(true);
     let counted = std::cell::Cell::new(0);
     check(&rows, |_, java, answer| {
