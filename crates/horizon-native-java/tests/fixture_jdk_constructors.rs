@@ -16,6 +16,42 @@ const JAVA25: &str = include_str!("fixtures/jdk_constructors/java25.txt");
 /// other row gives Java's answer and counts nothing.
 const COUNTED: &[(&str, &[&str])] = &[
     (
+        "weakPutSizeAsked",
+        // The source's `size()` override is not run.
+        &[
+            "java/lang/String#valueOf(Ljava/lang/Object;)Ljava/lang/String;",
+            "java/util/WeakHashMap#<init>(Ljava/util/Map;)V",
+            "java/util/WeakHashMap#<init>(Ljava/util/Map;)V",
+        ],
+    ),
+    (
+        "weakPutSizeClaimed",
+        // The source's `size()` override is not run.
+        &[
+            "java/lang/String#valueOf(Ljava/lang/Object;)Ljava/lang/String;",
+            "java/util/WeakHashMap#<init>(Ljava/util/Map;)V",
+            "java/util/WeakHashMap#<init>(Ljava/util/Map;)V",
+        ],
+    ),
+    (
+        "treeMapPutSizeAsked",
+        // The source's `size()` override is not run.
+        &[
+            "java/lang/String#valueOf(Ljava/lang/Object;)Ljava/lang/String;",
+            "java/util/TreeMap#<init>(Ljava/util/Map;)V",
+            "java/util/TreeMap#<init>(Ljava/util/Map;)V",
+        ],
+    ),
+    (
+        "concurrentPutSizeAsked",
+        // The source's `size()` override is not run.
+        &[
+            "java/lang/String#valueOf(Ljava/lang/Object;)Ljava/lang/String;",
+            "java/util/concurrent/ConcurrentHashMap#<init>(Ljava/util/Map;)V",
+            "java/util/concurrent/ConcurrentHashMap#<init>(Ljava/util/Map;)V",
+        ],
+    ),
+    (
         "initCauseOverridden",
         &[
             "java/lang/AssertionError#<init>(Ljava/lang/Object;)V",

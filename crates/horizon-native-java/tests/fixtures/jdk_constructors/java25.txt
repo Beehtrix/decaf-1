@@ -17,6 +17,19 @@ treeSetAdd=add:x add:y -> [x, y]
 treeMapPut=put:k -> {k=v!}
 hashtablePut=put:k -> {k=v}
 hashtableBoth=putAll put:k -> {k=v}
+treeMapPutSizeAsked=size put:a put:b put:c put:d put:e put:f -> {a=v!, b=v!, c=v!, d=v!, e=v!, f=v!}
+concurrentPutSizeAsked=size putAll:{a=v, b=v, c=v, d=v, e=v, f=v} -> {a=v, b=v, c=v, d=v, e=v, f=v}
+hashtableCopySix=-> {f=v, e=v, d=v, c=v, b=v, a=v}
+hashtableSubclassSix=-> {f=v, e=v, d=v, c=v, b=v, a=v}
+weakPutSizeAsked=size size put:a put:b put:c put:d put:e put:f -> {a=v, c=v, b=v, e=v, d=v, f=v}
+weakPutSizeClaimed=size size put:a put:b put:c put:d put:e put:f -> {a=v, c=v, b=v, e=v, d=v, f=v}
+hashtablePutSix=put:a put:b put:c put:d put:e put:f -> {f=v, e=v, d=v, c=v, b=v, a=v}
+hashtableBothSix=putAll put:a put:b put:c put:d put:e put:f -> {f=v, e=v, d=v, c=v, b=v, a=v}
+hashtablePutTwenty=put:a put:b put:c put:d put:e put:f put:g put:h put:i put:j put:k put:l put:m put:n put:o put:p put:q put:r put:s put:t -> {t=v, s=v, r=v, q=v, p=v, o=v, n=v, m=v, l=v, k=v, j=v, i=v, h=v, g=v, f=v, e=v, d=v, c=v, b=v, a=v}
+hashtablePutSizeAsked=size put:a put:b put:c put:d put:e put:f -> {f=v, e=v, d=v, c=v, b=v, a=v}
+hashtablePutSizeClaimed=size put:a put:b put:c put:d put:e put:f -> {f=v, e=v, d=v, c=v, b=v, a=v}
+weakPutSix=put:a put:b put:c put:d put:e put:f -> {a=v, c=v, b=v, e=v, d=v, f=v}
+weakPutTwenty=put:a put:b put:c put:d put:e put:f put:g put:h put:i put:j put:k put:l put:m put:n put:o put:p put:q put:r put:s put:t -> {p=v, q=v, r=v, s=v, t=v, i=v, h=v, k=v, j=v, m=v, l=v, o=v, n=v, a=v, c=v, b=v, e=v, d=v, g=v, f=v}
 treeSetSorted=-> [x, y]
 treeSetKeys=-> [k]
 treeSetOtherOrder=add:y add:x -> [x, y]

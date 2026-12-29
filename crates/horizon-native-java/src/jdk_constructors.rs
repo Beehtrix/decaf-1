@@ -1264,6 +1264,20 @@ impl<H: Host> Runtime<'_, H> {
         {
             return self.count_and_continue(r);
         }
+        // These bodies ask a map source for its `size()`, which the host's copy
+        // does not: an override of it would not run.
+        if through.is_some()
+            && matches!(
+                r.owner.as_str(),
+                "java/util/IdentityHashMap"
+                    | "java/util/TreeMap"
+                    | "java/util/WeakHashMap"
+                    | "java/util/concurrent/ConcurrentHashMap"
+            )
+            && self.overrides_hook(&args[0], "size")
+        {
+            return self.count_and_continue(r);
+        }
         if let Some((_, method)) = through
             && !(matches!(method, ADD | PUT) && self.copies_in_order(&r.owner, &args[0])?)
         {
@@ -1303,8 +1317,13 @@ impl<H: Host> Runtime<'_, H> {
     /// Whether a jar collection iterates something else than the host's
     /// storage of it.
     fn overrides_iterator(&self, source: &Value) -> bool {
+        self.overrides_hook(source, "iterator")
+    }
+
+    /// Whether a jar collection or map declares its own method `name`.
+    fn overrides_hook(&self, source: &Value, name: &str) -> bool {
         self.concrete_subclass_hooks(source)
-            .is_some_and(|(_, hooks)| hooks.iter().any(|hook| hook == "iterator"))
+            .is_some_and(|(_, hooks)| hooks.iter().any(|hook| hook == name))
     }
 
     /// `putAll` of `source` through the receiver's `put`. `IdentityHashMap`
@@ -1415,14 +1434,15 @@ impl<H: Host> Runtime<'_, H> {
 
     /// `source.size()`, a program's override included.
     fn copy_source_size(&mut self, source: &Value) -> Result<i32, NativeError> {
-        let size = self.call_virtual(
-            Site::Interface,
-            "java/util/Collection",
-            "size",
-            "()I",
-            source,
-            &[],
-        )?;
+        self.asked_size("java/util/Collection", source)
+    }
+
+    fn map_source_size(&mut self, source: &Value) -> Result<i32, NativeError> {
+        self.asked_size("java/util/Map", source)
+    }
+
+    fn asked_size(&mut self, interface: &str, source: &Value) -> Result<i32, NativeError> {
+        let size = self.call_virtual(Site::Interface, interface, "size", "()I", source, &[])?;
         match size {
             Value::Int(size) => Ok(size),
             _ => Err(NativeError::Metadata("size() gave no int".into())),
@@ -1511,6 +1531,11 @@ impl<H: Host> Runtime<'_, H> {
                 &[],
             )?;
             self.call_constructor(owner, "(Ljava/util/Comparator;)V", receiver, &[comparator])?;
+        } else if owner == "java/util/Hashtable" {
+            // `this(Math.max(2 * t.size(), 11))`: the order of a walk depends on it.
+            let size = self.map_source_size(source)?;
+            let capacity = size.wrapping_mul(2).max(11);
+            self.call_constructor(owner, "(I)V", receiver, &[Value::Int(capacity)])?;
         } else {
             self.call_constructor(owner, "()V", receiver, &[])?;
         }

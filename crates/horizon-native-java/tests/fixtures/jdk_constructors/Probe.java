@@ -593,6 +593,87 @@ public class Probe {
         return row(() -> new PutTable(one()));
     }
 
+    static Map<String, String> many(int count) {
+        Map<String, String> map = new LinkedHashMap<>();
+        for (int i = 0; i < count; i++) {
+            map.put(String.valueOf((char) ('a' + i)), "v");
+        }
+        return map;
+    }
+
+    static class Sized extends HashMap<String, String> {
+        final int said;
+
+        Sized(int said) {
+            super(many(6));
+            this.said = said;
+        }
+
+        @Override
+        public int size() {
+            hit("size");
+            return said;
+        }
+    }
+
+    public static String hashtablePutSix() {
+        return row(() -> new PutTable(many(6)));
+    }
+
+    public static String hashtableBothSix() {
+        return row(() -> new PutBoth(many(6)));
+    }
+
+    public static String hashtablePutTwenty() {
+        return row(() -> new PutTable(many(20)));
+    }
+
+    public static String hashtablePutSizeAsked() {
+        return row(() -> new PutTable(new Sized(6)));
+    }
+
+    public static String hashtablePutSizeClaimed() {
+        return row(() -> new PutTable(new Sized(9)));
+    }
+
+    public static String weakPutSix() {
+        return row(() -> new PutWeak(many(6)));
+    }
+
+    public static String weakPutTwenty() {
+        return row(() -> new PutWeak(many(20)));
+    }
+
+    static class OwnTable extends Hashtable<String, String> {
+        OwnTable(Map<String, String> source) {
+            super(source);
+        }
+    }
+
+    public static String hashtableCopySix() {
+        return row(() -> new Hashtable<>(many(6)));
+    }
+
+    public static String hashtableSubclassSix() {
+        return row(() -> new OwnTable(many(6)));
+    }
+
+    public static String weakPutSizeAsked() {
+        return row(() -> new PutWeak(new Sized(6)));
+    }
+
+    public static String weakPutSizeClaimed() {
+        return row(() -> new PutWeak(new Sized(100)));
+    }
+
+    public static String treeMapPutSizeAsked() {
+        return row(() -> new PutTreeMap(new Sized(6)));
+    }
+
+    public static String concurrentPutSizeAsked() {
+        return row(() -> new PutAllConcurrent(new Sized(6)));
+    }
+
     public static String hashtableBoth() {
         return row(() -> new PutBoth(one()));
     }
