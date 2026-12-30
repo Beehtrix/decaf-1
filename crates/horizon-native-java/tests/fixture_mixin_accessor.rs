@@ -458,3 +458,881 @@ public final class Main {
     assert_eq!(result, Value::Ref(Some("invoked".into())));
     assert_eq!(invoker_host.unknown_host_calls(), vec![("net/minecraft/commands/synchronization/ArgumentTypeInfos#bootstrap(Ljava/lang/Object;)Ljava/lang/Object;".into(), 1)]);
 }
+
+/// A static `@Accessor` whose field another mixin merges into the target reaches that
+/// field, and its first use runs the target's initializer, which Mixin appended the other
+/// mixin's `<clinit>` to. A target that neither declares the field nor gets it from a
+/// mixin has no exact answer: Mixin finds no accessor candidate there.
+///
+/// The expected values are what JDK 25 printed with sponge-mixin 0.17.5 applying these
+/// mixins, one JVM per row, in either config order. `inherited`, `writeInherited` and
+/// `notPrivate` throw `MixinApplyError` there, `writeFixed` throws `IllegalAccessError`,
+/// and `declaredTwice` depends on the order of the two mixins: those are counted or
+/// refused here. The two game rows are the jar-target rows with a game class as the
+/// target, and were not run on Mixin.
+#[test]
+fn static_accessors_reach_the_statics_other_mixins_merge() {
+    let mut sources = annotation_sources();
+    sources.insert(
+        "org/spongepowered/asm/mixin/Mutable.java",
+        r#"package org.spongepowered.asm.mixin;
+import java.lang.annotation.*;
+@Retention(RetentionPolicy.RUNTIME)
+@Target({ElementType.METHOD, ElementType.FIELD})
+public @interface Mutable {}
+"#,
+    );
+    sources.insert(
+        "net/minecraft/world/item/ItemStack.java",
+        "package net.minecraft.world.item;\npublic class ItemStack {}\n",
+    );
+    sources.insert(
+        "p/Log.java",
+        r#"package p; public class Log { public static int inits; }
+"#,
+    );
+    sources.insert(
+        "p/Target.java",
+        r#"package p; public class Target { static { Log.inits++; } }
+"#,
+    );
+    sources.insert(
+        "p/Base.java",
+        r#"package p; public class Base { public static int inherited = 4; }
+"#,
+    );
+    sources.insert(
+        "p/Child.java",
+        r#"package p; public class Child extends Base { static { Log.inits++; } }
+"#,
+    );
+    sources.insert(
+        "p/Twice.java",
+        r#"package p; public class Twice { static { Log.inits++; } }
+"#,
+    );
+    sources.insert(
+        "p/Rejected.java",
+        r#"package p; public class Rejected { static { Log.inits++; } }
+"#,
+    );
+    sources.insert(
+        "p/mixin/Merged.java",
+        r#"package p.mixin;
+
+import org.spongepowered.asm.mixin.Mixin;
+import p.Target;
+
+@Mixin(Target.class)
+public class Merged {
+    private static int plain = 5;
+    private static final int CONSTANT = 3;
+    private static final int FIXED = Integer.parseInt("7");
+    private static final int OPENED = Integer.parseInt("6");
+    private static int twicePlain() { return plain * 2; }
+}
+"#,
+    );
+    sources.insert(
+        "p/mixin/Reach.java",
+        r#"package p.mixin;
+
+import org.spongepowered.asm.mixin.Mixin;
+import org.spongepowered.asm.mixin.Mutable;
+import org.spongepowered.asm.mixin.gen.Accessor;
+import org.spongepowered.asm.mixin.gen.Invoker;
+import p.Target;
+
+@Mixin(Target.class)
+public interface Reach {
+    @Accessor("plain") static int plain() { throw new AssertionError(); }
+    @Accessor("plain") static void plain(int v) { throw new AssertionError(); }
+    @Accessor("CONSTANT") static int constant() { throw new AssertionError(); }
+    @Mutable @Accessor("CONSTANT") static void constant(int v) { throw new AssertionError(); }
+    @Accessor("FIXED") static int fixed() { throw new AssertionError(); }
+    @Accessor("FIXED") static void fixed(int v) { throw new AssertionError(); }
+    @Accessor("OPENED") static int opened() { throw new AssertionError(); }
+    @Mutable @Accessor("OPENED") static void opened(int v) { throw new AssertionError(); }
+    @Invoker("twicePlain") static int twice() { throw new AssertionError(); }
+}
+"#,
+    );
+    sources.insert(
+        "p/mixin/ChildReach.java",
+        r#"package p.mixin;
+
+import org.spongepowered.asm.mixin.Mixin;
+import org.spongepowered.asm.mixin.gen.Accessor;
+import p.Child;
+
+@Mixin(Child.class)
+public interface ChildReach {
+    @Accessor("inherited") static int inherited() { throw new AssertionError(); }
+    @Accessor("inherited") static void inherited(int v) { throw new AssertionError(); }
+}
+"#,
+    );
+    sources.insert(
+        "p/mixin/First.java",
+        r#"package p.mixin;
+
+import org.spongepowered.asm.mixin.Mixin;
+import p.Twice;
+
+@Mixin(Twice.class)
+public class First { private static int both = 1; }
+"#,
+    );
+    sources.insert(
+        "p/mixin/Second.java",
+        r#"package p.mixin;
+
+import org.spongepowered.asm.mixin.Mixin;
+import p.Twice;
+
+@Mixin(Twice.class)
+public class Second { private static int both = 2; }
+"#,
+    );
+    sources.insert(
+        "p/mixin/TwiceReach.java",
+        r#"package p.mixin;
+
+import org.spongepowered.asm.mixin.Mixin;
+import org.spongepowered.asm.mixin.gen.Accessor;
+import p.Twice;
+
+@Mixin(Twice.class)
+public interface TwiceReach { @Accessor("both") static int both() { throw new AssertionError(); } }
+"#,
+    );
+    sources.insert(
+        "p/mixin/Open.java",
+        r#"package p.mixin;
+
+import org.spongepowered.asm.mixin.Mixin;
+import p.Rejected;
+
+@Mixin(Rejected.class)
+public class Open { public static int open = 5; }
+"#,
+    );
+    sources.insert(
+        "p/mixin/OpenReach.java",
+        r#"package p.mixin;
+
+import org.spongepowered.asm.mixin.Mixin;
+import org.spongepowered.asm.mixin.gen.Accessor;
+import p.Rejected;
+
+@Mixin(Rejected.class)
+public interface OpenReach { @Accessor("open") static int open() { throw new AssertionError(); } }
+"#,
+    );
+    sources.insert(
+        "p/Main.java",
+        r#"package p;
+
+import p.mixin.ChildReach;
+import p.mixin.GameReach;
+import p.mixin.OpenReach;
+import p.mixin.Reach;
+import p.mixin.TwiceReach;
+
+public final class Main {
+    public static int read() { int v = Reach.plain(); return Log.inits * 100 + v; }
+    public static int readByReference() { java.util.function.IntSupplier get = Reach::plain; int v = get.getAsInt(); return Log.inits * 100 + v; }
+    public static int readByReflection() throws Exception { int v = (Integer) Reach.class.getMethod("plain").invoke(null); return Log.inits * 100 + v; }
+    public static int writeThenRead() { Reach.plain(9); int v = Reach.plain(); return Log.inits * 100 + v; }
+    public static int constant() { int v = Reach.constant(); return Log.inits * 100 + v; }
+    public static int writeConstant() { Reach.constant(8); return Reach.constant(); }
+    public static int fixed() { int v = Reach.fixed(); return Log.inits * 100 + v; }
+    public static int writeFixed() { Reach.fixed(8); return Reach.fixed(); }
+    public static int opened() { Reach.opened(8); int v = Reach.opened(); return Log.inits * 100 + v; }
+    public static int invoked() { int v = Reach.twice(); return Log.inits * 100 + v; }
+    public static int gameRead() { return GameReach.plain(); }
+    public static int gameWriteThenRead() { GameReach.plain(9); return GameReach.plain(); }
+    public static int inherited() { return ChildReach.inherited(); }
+    public static int writeInherited() { ChildReach.inherited(8); return 0; }
+    public static int declaredTwice() { return TwiceReach.both(); }
+    public static int notPrivate() { return OpenReach.open(); }
+}
+"#,
+    );
+    sources.insert(
+        "p/mixin/GameMerged.java",
+        r#"package p.mixin;
+
+import net.minecraft.world.item.ItemStack;
+import org.spongepowered.asm.mixin.Mixin;
+
+@Mixin(ItemStack.class)
+public class GameMerged { private static int plain = 5; }
+"#,
+    );
+    sources.insert(
+        "p/mixin/GameReach.java",
+        r#"package p.mixin;
+
+import net.minecraft.world.item.ItemStack;
+import org.spongepowered.asm.mixin.Mixin;
+import org.spongepowered.asm.mixin.gen.Accessor;
+
+@Mixin(ItemStack.class)
+public interface GameReach {
+    @Accessor("plain") static int plain() { throw new AssertionError(); }
+    @Accessor("plain") static void plain(int v) { throw new AssertionError(); }
+}
+"#,
+    );
+    let mixins = [
+        "Merged",
+        "Reach",
+        "ChildReach",
+        "First",
+        "Second",
+        "TwiceReach",
+        "Open",
+        "OpenReach",
+        "GameMerged",
+        "GameReach",
+    ];
+    let exact = [
+        ("read", 105),
+        ("readByReference", 105),
+        ("readByReflection", 105),
+        ("writeThenRead", 109),
+        ("constant", 103),
+        ("writeConstant", 8),
+        ("fixed", 107),
+        ("opened", 108),
+        ("gameRead", 5),
+        ("gameWriteThenRead", 9),
+    ];
+    let counted = [
+        "writeFixed",
+        "inherited",
+        "writeInherited",
+        "declaredTwice",
+        "notPrivate",
+        // The merged method is not there to invoke here; Java answers 110.
+        "invoked",
+    ];
+    let mut wrong = Vec::new();
+    for reversed in [false, true] {
+        let mut names = mixins.to_vec();
+        if reversed {
+            names.reverse();
+        }
+        let config = format!(
+            r#"{{"required":true,"package":"p.mixin","mixins":["{}"]}}"#,
+            names.join(r#"",""#)
+        );
+        let jar_path = build_jar(
+            if reversed {
+                "merged-reversed"
+            } else {
+                "merged"
+            },
+            sources.clone(),
+            &[
+                (
+                    "fabric.mod.json",
+                    r#"{"id":"merged","version":"1.0","mixins":["p.mixins.json"]}"#,
+                ),
+                ("p.mixins.json", &config),
+            ],
+            &[
+                "net/minecraft/world/item/ItemStack.class",
+                "org/spongepowered/asm/mixin/Mixin.class",
+                "org/spongepowered/asm/mixin/Mutable.class",
+                "org/spongepowered/asm/mixin/gen/Accessor.class",
+                "org/spongepowered/asm/mixin/gen/Invoker.class",
+            ],
+        );
+        let jar = NativeJar::from_path(&jar_path).unwrap();
+        let call = |class: &str, method: &str| {
+            let mut host = StdHost::new().with_environment_type("SERVER");
+            let result = jar.invoke_method(class, method, "()I", None, &mut host);
+            (result, host.unknown_host_calls())
+        };
+        let run = |method: &str| call("p/Main", method);
+        // The accessor itself as the first use of anything.
+        for (method, expected) in [("plain", 5), ("constant", 3), ("fixed", 7)] {
+            let (result, calls) = call("p/mixin/Reach", method);
+            if !matches!(&result, Ok(Value::Int(value)) if *value == expected) || !calls.is_empty()
+            {
+                wrong.push(format!(
+                    "Reach.{method} (reversed {reversed}): {result:?} {calls:?}, Java {expected}"
+                ));
+            }
+        }
+        for (method, expected) in exact {
+            let (result, calls) = run(method);
+            if !matches!(&result, Ok(Value::Int(value)) if *value == expected) || !calls.is_empty()
+            {
+                wrong.push(format!(
+                    "{method} (reversed {reversed}): {result:?} {calls:?}, Java {expected}"
+                ));
+            }
+        }
+        for method in counted {
+            let (result, calls) = run(method);
+            if result.is_ok() && calls.is_empty() {
+                wrong.push(format!(
+                    "{method} (reversed {reversed}): {result:?} is neither counted nor refused"
+                ));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// An accessor names its field as Mixin does: `get`/`set` names keep an all-capitals rest
+/// and match ignoring case, a multi-target mixin's static is one slot per target, two
+/// `@Unique` statics of one name leave the first one's field, and a `@Mutable` setter
+/// opens a `final` field for every writer.
+///
+/// The expected values are what JDK 25 printed with sponge-mixin 0.17.5 applying these
+/// mixins, one JVM per row, in either config order. `instanceFirst` throws
+/// `InvalidAccessorException` there and `mutableGetter` `IllegalAccessError`; the runtime
+/// runs no initializer of a multi-target mixin, so it counts `spreadSeeded`, where Java
+/// answers 4. `SealedWriter.poke` was run there through an `@Inject` into its target.
+#[test]
+fn static_accessors_name_fields_as_mixin_does() {
+    let mut sources = annotation_sources();
+    sources.insert(
+        "org/spongepowered/asm/mixin/Mutable.java",
+        r#"package org.spongepowered.asm.mixin;
+import java.lang.annotation.*;
+@Retention(RetentionPolicy.RUNTIME)
+@Target({ElementType.METHOD, ElementType.FIELD})
+public @interface Mutable {}
+"#,
+    );
+    sources.insert(
+        "org/spongepowered/asm/mixin/Unique.java",
+        r#"package org.spongepowered.asm.mixin;
+import java.lang.annotation.*;
+@Retention(RetentionPolicy.RUNTIME)
+@Target({ElementType.METHOD, ElementType.FIELD})
+public @interface Unique {}
+"#,
+    );
+    sources.insert(
+        "org/spongepowered/asm/mixin/Shadow.java",
+        r#"package org.spongepowered.asm.mixin;
+import java.lang.annotation.*;
+@Retention(RetentionPolicy.RUNTIME)
+@Target({ElementType.METHOD, ElementType.FIELD})
+public @interface Shadow {}
+"#,
+    );
+    sources.insert(
+        "p/Log.java",
+        r#"package p; public class Log { public static int inits; }
+"#,
+    );
+    sources.insert(
+        "p/One.java",
+        r#"package p; public class One { static { Log.inits++; } }
+"#,
+    );
+    sources.insert(
+        "p/Two.java",
+        r#"package p; public class Two { static { Log.inits++; } }
+"#,
+    );
+    sources.insert(
+        "p/Pair.java",
+        r#"package p; public class Pair { static { Log.inits++; } }
+"#,
+    );
+    sources.insert(
+        "p/Caps.java",
+        r#"package p; public class Caps {
+    private static int HITS;
+    private static int ID = 4;
+    private int XML = 3;
+    static { Log.inits++; }
+    public static int hits() { return HITS; }
+}
+"#,
+    );
+    sources.insert(
+        "p/Hidden.java",
+        r#"package p; public class Hidden { private int hidden; private static int HIDDEN = 2; }
+"#,
+    );
+    sources.insert(
+        "p/Sealed.java",
+        r#"package p; public class Sealed {
+    private static final int OWN = Integer.parseInt("7");
+    static { Log.inits++; }
+}
+"#,
+    );
+    sources.insert(
+        "p/mixin/CapsReach.java",
+        r#"package p.mixin;
+
+import org.spongepowered.asm.mixin.Mixin;
+import org.spongepowered.asm.mixin.gen.Accessor;
+
+@Mixin(p.Caps.class)
+public interface CapsReach {
+    @Accessor static int getHITS() { throw new AssertionError(); }
+    @Accessor static void setHITS(int v) { throw new AssertionError(); }
+    @Accessor static int getId() { throw new AssertionError(); }
+    @Accessor static void setId(int v) { throw new AssertionError(); }
+    @Accessor("Hits") static int mixed() { throw new AssertionError(); }
+}
+"#,
+    );
+    sources.insert(
+        "p/mixin/CapsFields.java",
+        r#"package p.mixin;
+
+import org.spongepowered.asm.mixin.Mixin;
+
+@Mixin(p.Caps.class)
+public class CapsFields {
+    private static int URL;
+}
+"#,
+    );
+    sources.insert(
+        "p/mixin/CapsMerged.java",
+        r#"package p.mixin;
+
+import org.spongepowered.asm.mixin.Mixin;
+import org.spongepowered.asm.mixin.gen.Accessor;
+
+@Mixin(p.Caps.class)
+public interface CapsMerged {
+    @Accessor static int getURL() { throw new AssertionError(); }
+    @Accessor static void setURL(int v) { throw new AssertionError(); }
+    @Accessor static int getUrl() { throw new AssertionError(); }
+}
+"#,
+    );
+    sources.insert(
+        "p/mixin/CapsInstance.java",
+        r#"package p.mixin;
+
+import org.spongepowered.asm.mixin.Mixin;
+import org.spongepowered.asm.mixin.gen.Accessor;
+
+@Mixin(p.Caps.class)
+public interface CapsInstance {
+    @Accessor int getXML();
+}
+"#,
+    );
+    sources.insert(
+        "p/mixin/HiddenReach.java",
+        r#"package p.mixin;
+
+import org.spongepowered.asm.mixin.Mixin;
+import org.spongepowered.asm.mixin.gen.Accessor;
+
+@Mixin(p.Hidden.class)
+public interface HiddenReach {
+    @Accessor("HIDDEN") static int hidden() { throw new AssertionError(); }
+}
+"#,
+    );
+    sources.insert(
+        "p/mixin/Spread.java",
+        r#"package p.mixin;
+
+import org.spongepowered.asm.mixin.Mixin;
+
+@Mixin({p.One.class, p.Two.class})
+public class Spread {
+    private static int count;
+    private static final int LIMIT = 4;
+    private static int seeded = Integer.parseInt("4");
+}
+"#,
+    );
+    sources.insert(
+        "p/mixin/OneReach.java",
+        r#"package p.mixin;
+
+import org.spongepowered.asm.mixin.Mixin;
+import org.spongepowered.asm.mixin.gen.Accessor;
+
+@Mixin(p.One.class)
+public interface OneReach {
+    @Accessor("count") static int count() { throw new AssertionError(); }
+    @Accessor("count") static void count(int v) { throw new AssertionError(); }
+    @Accessor("LIMIT") static int limit() { throw new AssertionError(); }
+    @Accessor("seeded") static int seeded() { throw new AssertionError(); }
+}
+"#,
+    );
+    sources.insert(
+        "p/mixin/TwoReach.java",
+        r#"package p.mixin;
+
+import org.spongepowered.asm.mixin.Mixin;
+import org.spongepowered.asm.mixin.gen.Accessor;
+
+@Mixin(p.Two.class)
+public interface TwoReach {
+    @Accessor("count") static int count() { throw new AssertionError(); }
+    @Accessor("LIMIT") static int limit() { throw new AssertionError(); }
+}
+"#,
+    );
+    sources.insert(
+        "p/mixin/Left.java",
+        r#"package p.mixin;
+
+import org.spongepowered.asm.mixin.Mixin;
+import org.spongepowered.asm.mixin.Unique;
+
+@Mixin(p.Pair.class)
+public class Left {
+    @Unique private static int shared;
+}
+"#,
+    );
+    sources.insert(
+        "p/mixin/Right.java",
+        r#"package p.mixin;
+
+import org.spongepowered.asm.mixin.Mixin;
+import org.spongepowered.asm.mixin.Unique;
+
+@Mixin(p.Pair.class)
+public class Right {
+    @Unique private static int shared;
+}
+"#,
+    );
+    sources.insert(
+        "p/mixin/PairReach.java",
+        r#"package p.mixin;
+
+import org.spongepowered.asm.mixin.Mixin;
+import org.spongepowered.asm.mixin.gen.Accessor;
+
+@Mixin(p.Pair.class)
+public interface PairReach {
+    @Accessor("shared") static int shared() { throw new AssertionError(); }
+    @Accessor("shared") static void shared(int v) { throw new AssertionError(); }
+}
+"#,
+    );
+    sources.insert(
+        "p/mixin/Sealer.java",
+        r#"package p.mixin;
+
+import org.spongepowered.asm.mixin.Mixin;
+
+@Mixin(p.Sealed.class)
+public class Sealer {
+    private static final int FIRST = Integer.parseInt("7");
+    private static final int SECOND = Integer.parseInt("7");
+}
+"#,
+    );
+    sources.insert(
+        "p/mixin/SealedReach.java",
+        r#"package p.mixin;
+
+import org.spongepowered.asm.mixin.Mixin;
+import org.spongepowered.asm.mixin.gen.Accessor;
+
+@Mixin(p.Sealed.class)
+public interface SealedReach {
+    @Accessor("FIRST") static int first() { throw new AssertionError(); }
+    @Accessor("FIRST") static void first(int v) { throw new AssertionError(); }
+    @Accessor("SECOND") static int second() { throw new AssertionError(); }
+    @Accessor("SECOND") static void second(int v) { throw new AssertionError(); }
+    @Accessor("OWN") static int own() { throw new AssertionError(); }
+}
+"#,
+    );
+    sources.insert(
+        "p/mixin/SealedOpen.java",
+        r#"package p.mixin;
+
+import org.spongepowered.asm.mixin.Mixin;
+import org.spongepowered.asm.mixin.gen.Accessor;
+import org.spongepowered.asm.mixin.Mutable;
+
+@Mixin(p.Sealed.class)
+public interface SealedOpen {
+    @Mutable @Accessor("first") static void open(int v) { throw new AssertionError(); }
+    @Mutable @Accessor("SECOND") static int peek() { throw new AssertionError(); }
+    @Mutable @Accessor("OWN") static void openOwn(int v) { throw new AssertionError(); }
+}
+"#,
+    );
+    sources.insert(
+        "p/mixin/SealedWriter.java",
+        r#"package p.mixin;
+
+import org.spongepowered.asm.mixin.Mixin;
+import org.spongepowered.asm.mixin.Shadow;
+
+@Mixin(p.Sealed.class)
+public class SealedWriter {
+    @Shadow private static int OWN;
+    static int poke() { OWN = 11; return OWN; }
+}
+"#,
+    );
+    sources.insert(
+        "p/Plain.java",
+        r#"package p; public class Plain { private int x = 7; public int read() { return x; } }
+"#,
+    );
+    sources.insert(
+        "p/mixin/PlainFields.java",
+        r#"package p.mixin;
+
+import org.spongepowered.asm.mixin.Mixin;
+
+@Mixin(p.Plain.class)
+public class PlainFields {
+    private int y;
+}
+"#,
+    );
+    // The game's `Options.AUTO_GUI_SCALE` comes before a merged static whose name differs
+    // only in case, as `Player.experienceLevel` does before a merged instance field.
+    sources.insert(
+        "net/minecraft/world/entity/player/Player.java",
+        r#"package net.minecraft.world.entity.player; public class Player { public int experienceLevel; }
+"#,
+    );
+    sources.insert(
+        "p/mixin/OptionsFields.java",
+        r#"package p.mixin;
+
+import org.spongepowered.asm.mixin.Mixin;
+
+@Mixin(targets = "net.minecraft.client.Options")
+public class OptionsFields {
+    private static int auto_gui_scale;
+}
+"#,
+    );
+    sources.insert(
+        "p/mixin/OptionsReach.java",
+        r#"package p.mixin;
+
+import org.spongepowered.asm.mixin.Mixin;
+import org.spongepowered.asm.mixin.gen.Accessor;
+
+@Mixin(targets = "net.minecraft.client.Options")
+public interface OptionsReach {
+    @Accessor static int getAuto_gui_scale() { throw new AssertionError(); }
+}
+"#,
+    );
+    sources.insert(
+        "p/mixin/PlayerFields.java",
+        r#"package p.mixin;
+
+import org.spongepowered.asm.mixin.Mixin;
+
+@Mixin(net.minecraft.world.entity.player.Player.class)
+public class PlayerFields {
+    private int experiencelevel;
+}
+"#,
+    );
+    sources.insert(
+        "p/mixin/PlayerReach.java",
+        r#"package p.mixin;
+
+import org.spongepowered.asm.mixin.Mixin;
+import org.spongepowered.asm.mixin.gen.Accessor;
+
+@Mixin(net.minecraft.world.entity.player.Player.class)
+public interface PlayerReach {
+    @Accessor void setExperiencelevel(int v);
+    @Accessor("experienceLevel") int level();
+}
+"#,
+    );
+    sources.insert(
+        "p/mixin/PlainReach.java",
+        r#"package p.mixin;
+
+import org.spongepowered.asm.mixin.Mixin;
+import org.spongepowered.asm.mixin.gen.Accessor;
+
+@Mixin(p.Plain.class)
+public interface PlainReach {
+    @Accessor int getX();
+    @Accessor void setX(int v);
+    @Accessor int getY();
+    @Accessor void setY(int v);
+    @Accessor int getZ();
+}
+"#,
+    );
+    sources.insert(
+        "p/mixin/GameReach.java",
+        r#"package p.mixin;
+
+import org.spongepowered.asm.mixin.Mixin;
+import org.spongepowered.asm.mixin.gen.Accessor;
+
+@Mixin(targets = "net.minecraft.Unlisted")
+public interface GameReach {
+    @Accessor static int getX() { throw new AssertionError(); }
+}
+"#,
+    );
+    sources.insert(
+        "p/Main.java",
+        r#"package p;
+
+import net.minecraft.world.entity.player.Player;
+import p.mixin.PlayerReach;
+import p.mixin.GameReach;
+import p.mixin.OptionsReach;
+import p.mixin.PlainReach;
+import p.mixin.CapsInstance;
+import p.mixin.CapsMerged;
+import p.mixin.CapsReach;
+import p.mixin.HiddenReach;
+import p.mixin.OneReach;
+import p.mixin.PairReach;
+import p.mixin.SealedReach;
+import p.mixin.TwoReach;
+
+public final class Main {
+    public static int upperCase() { CapsReach.setHITS(9); return CapsReach.getHITS() * 100 + Caps.hits() * 10 + CapsReach.mixed(); }
+    public static int otherCase() { int v = CapsReach.getId(); CapsReach.setId(6); return v * 10 + CapsReach.getId(); }
+    public static int mergedUpperCase() { CapsMerged.setURL(9); return CapsMerged.getURL() * 10 + CapsMerged.getUrl(); }
+    public static int instanceUpperCase() { return ((CapsInstance) (Object) new Caps()).getXML(); }
+    public static int instanceFirst() { return HiddenReach.hidden(); }
+    public static int oneLetter() { Plain p = new Plain(); PlainReach r = (PlainReach) (Object) p; int v = r.getX(); r.setX(9); return v * 100 + r.getX() * 10 + p.read(); }
+    public static int oneLetterMerged() { PlainReach r = (PlainReach) (Object) new Plain(); r.setY(5); return r.getY(); }
+    public static int gameLetter() { return GameReach.getX(); }
+    public static int gameStaticCase() { return OptionsReach.getAuto_gui_scale(); }
+    public static int gameInstanceCase() { PlayerReach r = (PlayerReach) (Object) new Player(); r.setExperiencelevel(3); return r.level(); }
+    public static int noSuchField() { return ((PlainReach) (Object) new Plain()).getZ(); }
+    public static int spread() { OneReach.count(9); return OneReach.count() * 100 + TwoReach.count(); }
+    public static int spreadConstant() { int v = OneReach.limit() * 100 + TwoReach.limit(); return Log.inits * 1000 + v; }
+    public static int spreadSeeded() { return OneReach.seeded(); }
+    public static int uniqueTwice() { PairReach.shared(9); return PairReach.shared(); }
+    public static int openedElsewhere() { SealedReach.first(8); return SealedReach.first(); }
+    public static int mutableGetter() { SealedReach.second(8); return SealedReach.second(); }
+}
+"#,
+    );
+    let mixins = [
+        "CapsReach",
+        "CapsFields",
+        "CapsMerged",
+        "CapsInstance",
+        "HiddenReach",
+        "Spread",
+        "OneReach",
+        "TwoReach",
+        "Left",
+        "Right",
+        "PairReach",
+        "Sealer",
+        "SealedReach",
+        "SealedOpen",
+        "SealedWriter",
+        "PlainFields",
+        "PlainReach",
+        "GameReach",
+        "OptionsFields",
+        "OptionsReach",
+        "PlayerFields",
+        "PlayerReach",
+    ];
+    let exact = [
+        ("p/Main", "upperCase", 999),
+        ("p/Main", "otherCase", 46),
+        ("p/Main", "mergedUpperCase", 99),
+        ("p/Main", "instanceUpperCase", 3),
+        ("p/Main", "oneLetter", 799),
+        ("p/Main", "oneLetterMerged", 5),
+        ("p/Main", "spread", 900),
+        ("p/Main", "spreadConstant", 2404),
+        ("p/Main", "uniqueTwice", 9),
+        ("p/Main", "openedElsewhere", 8),
+        ("p/mixin/SealedWriter", "poke", 11),
+    ];
+    let counted = [
+        "instanceFirst",
+        "spreadSeeded",
+        "mutableGetter",
+        "noSuchField",
+        "gameLetter",
+        "gameStaticCase",
+    ];
+    let classes: Vec<String> = sources
+        .keys()
+        .filter(|name| name.starts_with("org/spongepowered/") || name.starts_with("net/minecraft/"))
+        .map(|name| name.replace(".java", ".class"))
+        .collect();
+    let classes: Vec<&str> = classes.iter().map(String::as_str).collect();
+    let mut wrong = Vec::new();
+    for reversed in [false, true] {
+        let mut names = mixins.to_vec();
+        if reversed {
+            names.reverse();
+        }
+        let config = format!(
+            r#"{{"required":true,"package":"p.mixin","mixins":["{}"]}}"#,
+            names.join(r#"",""#)
+        );
+        let jar_path = build_jar(
+            if reversed { "named-reversed" } else { "named" },
+            sources.clone(),
+            &[
+                (
+                    "fabric.mod.json",
+                    r#"{"id":"named","version":"1.0","mixins":["p.mixins.json"]}"#,
+                ),
+                ("p.mixins.json", &config),
+            ],
+            &classes,
+        );
+        let jar = NativeJar::from_path(&jar_path).unwrap();
+        let call = |class: &str, method: &str| {
+            let mut host = StdHost::new().with_environment_type("SERVER");
+            let result = jar.invoke_method(class, method, "()I", None, &mut host);
+            (result, host.unknown_host_calls())
+        };
+        for (class, method, expected) in exact {
+            let (result, calls) = call(class, method);
+            if !matches!(&result, Ok(Value::Int(value)) if *value == expected) || !calls.is_empty()
+            {
+                wrong.push(format!(
+                    "{method} (reversed {reversed}): {result:?} {calls:?}, Java {expected}"
+                ));
+            }
+        }
+        // The stub player's constructor is counted, so only the answer is pinned.
+        let (result, _) = call("p/Main", "gameInstanceCase");
+        if !matches!(&result, Ok(Value::Int(3))) {
+            wrong.push(format!(
+                "gameInstanceCase (reversed {reversed}): {result:?}, Java 3"
+            ));
+        }
+        for method in counted {
+            let (result, calls) = call("p/Main", method);
+            if result.is_ok() && calls.is_empty() {
+                wrong.push(format!(
+                    "{method} (reversed {reversed}): {result:?} is neither counted nor refused"
+                ));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}

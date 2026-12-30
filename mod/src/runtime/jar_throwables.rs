@@ -136,8 +136,19 @@ impl<H: Host> Runtime<'_, H> {
     /// `throw value`, as an error carrying `origin` (the `athrow`
     /// instruction) or a fresh tag; the object is filed under it.
     pub(crate) fn throw_object(&mut self, value: &Value, origin: Option<String>) -> NativeError {
-        let class = self.throwable_class(value);
         let message = self.thrown_text(value);
+        self.throw_filed(value, message, origin)
+    }
+
+    /// [`Self::throw_object`] with the message `value` was built with, for a
+    /// throwable the runtime builds itself on a host that may record none.
+    pub(crate) fn throw_filed(
+        &mut self,
+        value: &Value,
+        message: Option<String>,
+        origin: Option<String>,
+    ) -> NativeError {
+        let class = self.throwable_class(value);
         let origin = unique_origin(
             &origin.unwrap_or_else(|| format!("throw of {}", class.replace('/', "."))),
         );
@@ -223,12 +234,25 @@ impl<H: Host> Runtime<'_, H> {
         opcode: u8,
         receiver: Option<&Value>,
     ) -> Result<Option<Value>, NativeError> {
-        if !matches!(opcode, 0xb6 | 0xb9) {
-            return Ok(None);
-        }
         let Some(receiver) = receiver else {
             return Ok(None);
         };
+        // `SAXParseException.toString()` names the position before the message,
+        // for a jar subclass and its `super.toString()` too.
+        if r.name == "toString"
+            && r.descriptor == "()Ljava/lang/String;"
+            && crate::runtime::jar_object::object_class(receiver).is_some()
+            && self.known_instance_of(receiver, "org/xml/sax/SAXParseException") == Some(true)
+        {
+            let inherited = MethodRef {
+                owner: "org/xml/sax/SAXParseException".to_owned(),
+                ..r.clone()
+            };
+            return self.host.unknown_operand_call(&inherited).map(Some);
+        }
+        if !matches!(opcode, 0xb6 | 0xb9) {
+            return Ok(None);
+        }
         let Some(class) = crate::runtime::jar_object::object_class(receiver)
             .filter(|class| self.jar_throwable(class))
             .map(str::to_owned)
@@ -262,7 +286,11 @@ impl<H: Host> Runtime<'_, H> {
 
     /// `this.<name>()` on a jar throwable: its own override, else the JDK
     /// body above.
-    fn throwable_member(&mut self, receiver: &Value, name: &str) -> Result<Value, NativeError> {
+    pub(crate) fn throwable_member(
+        &mut self,
+        receiver: &Value,
+        name: &str,
+    ) -> Result<Value, NativeError> {
         let r = MethodRef {
             owner: "java/lang/Throwable".into(),
             name: name.into(),

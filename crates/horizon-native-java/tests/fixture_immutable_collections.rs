@@ -11,12 +11,13 @@
 #[path = "support/javac_fixture.rs"]
 mod javac_fixture;
 
-use horizon_native_java::StdHost;
+use horizon_native_java::{StdHost, Value};
 use javac_fixture::Fixture;
 
 const PROBE: &str = r#"package demo;
 
 import java.util.*;
+import java.util.function.*;
 import java.util.stream.*;
 
 public final class Probe {
@@ -200,6 +201,487 @@ public final class Probe {
     public static String random_m13() { return RandomImm.m15(); }
     public static String random_m14() { return RandomImm.m16(); }
     public static String random_m15() { return RandomImm.m17(); }
+
+    /// #752: a method reference to a lookup on `Map.of`/`Set.of`/`List.of`
+    /// compares with `equals`, as the direct call does.
+    public static String referenceGet() {
+        Map<Object, Object> one = Map.of(new Key(1), "a");
+        Map<Object, Object> two = Map.of(new Key(1), "a", new Key(2), new Key(20));
+        Map<Object, Object> lists = Map.ofEntries(Map.entry(List.of(1), "l1"), Map.entry(List.of(2), "l2"));
+        Function<Object, Object> g = one::get, h = two::get, l = lists::get, f = two::containsKey;
+        Predicate<Object> k = two::containsKey, v = two::containsValue;
+        BiFunction<Object, Object, Object> d = two::getOrDefault;
+        return g.apply(new Key(1)) + "," + g.apply(new Key(2)) + "," + h.apply(new Key(2)) + "," + l.apply(List.of(1))
+            + "," + k.test(new Key(2)) + "," + k.test(new Key(3)) + "," + v.test(new Key(20)) + "," + v.test("z")
+            + "," + d.apply(new Key(1), "d") + "," + d.apply(new Key(3), "d") + "," + f.apply(new Key(1))
+            + "," + Optional.of((Object) new Key(1)).map(two::get).orElse("none");
+    }
+
+    static String has(Predicate<Object> contains) {
+        return "" + contains.test(new Key(1)) + contains.test(new Key(3));
+    }
+
+    public static String referenceContains() {
+        List<Object> list = List.of(new Key(1), new Key(2)), single = List.of(new Key(1));
+        List<Object> copy = List.copyOf(new ArrayList<>(list));
+        Set<Object> set = Set.of(new Key(1), new Key(2)), one = Set.of(new Key(1));
+        return has(list::contains) + "," + has(single::contains) + "," + has(copy::contains) + "," + has(set::contains)
+            + "," + has(one::contains) + "," + Stream.of(new Key(2), new Key(3)).filter(set::contains).count();
+    }
+
+    static String thrownBy(Runnable call) {
+        try { call.run(); return "ok"; } catch (NullPointerException e) { return "NPE"; }
+    }
+
+    public static String referenceNulls() {
+        Map<Object, Object> map = Map.of(new Key(1), "a"), none = Map.of();
+        Set<Object> set = Set.of(new Key(1), new Key(2));
+        List<Object> list = List.of(new Key(1));
+        Function<Object, Object> get = map::get, empty = none::get;
+        Predicate<Object> key = map::containsKey, value = map::containsValue, in = set::contains, listed = list::contains;
+        BiFunction<Object, Object, Object> or = map::getOrDefault;
+        return thrownBy(() -> get.apply(null)) + thrownBy(() -> empty.apply(null)) + thrownBy(() -> key.test(null))
+            + thrownBy(() -> value.test(null)) + thrownBy(() -> or.apply(null, "d")) + thrownBy(() -> in.test(null))
+            + thrownBy(() -> listed.test(null)) + "," + empty.apply("x");
+    }
+
+    static String att(Supplier<Object> op) {
+        try { return String.valueOf(op.get()); }
+        catch (NullPointerException e) { return "NPE"; }
+        catch (IllegalArgumentException e) { return e.getMessage(); }
+    }
+
+    static String mapRefs(Map<Object, Object> m) {
+        Function<Object, Object> get = m::get;
+        Predicate<Object> key = m::containsKey, value = m::containsValue;
+        BiFunction<Object, Object, Object> or = m::getOrDefault;
+        return att(() -> get.apply(new Key(1))) + "," + att(() -> get.apply(null)) + "," + att(() -> key.test(new Key(1)))
+            + "," + att(() -> key.test(null)) + "," + att(() -> or.apply(new Key(2), "d")) + "," + att(() -> or.apply(null, "d"))
+            + "," + att(() -> value.test("a")) + "," + att(() -> value.test(null));
+    }
+
+    static String inRefs(Collection<Object> c) {
+        Predicate<Object> in = c::contains;
+        return att(() -> in.test(new Key(1))) + "," + att(() -> in.test(new Key(5))) + "," + att(() -> in.test(null));
+    }
+
+    static String indexRefs(List<Object> list) {
+        Function<Object, Integer> first = list::indexOf, last = list::lastIndexOf;
+        return att(() -> first.apply(new Key(1))) + "," + att(() -> last.apply(new Key(1))) + ","
+            + att(() -> first.apply(new Key(9))) + "," + att(() -> first.apply(null)) + "," + att(() -> last.apply(null));
+    }
+
+    static List<Object> elevenKeys() {
+        return List.of(new Key(1), new Key(2), new Key(3), new Key(4), new Key(5), new Key(6), new Key(7),
+            new Key(8), new Key(9), new Key(10), new Key(11));
+    }
+
+    /// References through the synchronized and unmodifiable views.
+    public static String referenceViews() {
+        Map<Object, Object> map = Map.of(new Key(1), "a");
+        return mapRefs(Collections.synchronizedMap(map)) + "|" + mapRefs(Collections.unmodifiableMap(map))
+            + "|" + mapRefs(Collections.unmodifiableMap(Collections.synchronizedMap(map)))
+            + "|" + inRefs(Collections.synchronizedList(List.of(new Key(1))))
+            + "|" + inRefs(Collections.unmodifiableList(List.of(new Key(1))))
+            + "|" + inRefs(Collections.unmodifiableList(elevenKeys()));
+    }
+
+    /// Direct lookups through an unmodifiable view of a `Map.of`.
+    public static String unmodifiableLookups() {
+        Map<Object, Object> m = Collections.unmodifiableMap(Map.of(new Key(1), "a"));
+        return att(() -> m.get(new Key(1))) + "," + att(() -> m.get(null)) + "," + att(() -> m.containsKey(new Key(1)))
+            + "," + att(() -> m.containsKey(null)) + "," + att(() -> m.getOrDefault(new Key(3), "d"))
+            + "," + att(() -> m.containsValue("a")) + "," + att(() -> m.containsValue(null));
+    }
+
+    /// `indexOf`/`lastIndexOf` references on immutable lists.
+    public static String referenceIndexOf() {
+        List<Object> list = List.of(new Key(1), new Key(2), new Key(1));
+        return indexRefs(list) + "|" + indexRefs(Collections.synchronizedList(list)) + "|"
+            + indexRefs(Collections.unmodifiableList(list)) + "|" + indexRefs(elevenKeys()) + "|"
+            + indexRefs(Stream.of((Object) new Key(1)).toList()) + "|" + inRefs(Stream.of((Object) new Key(1)).toList());
+    }
+
+    /// The varargs `List.of` (eleven elements or an array) rejects `null`,
+    /// also when made through a factory reference, which passes the array's
+    /// elements on.
+    public static String varargsReferences() {
+        List<Object> eleven = elevenKeys();
+        Function<Object[], List<Object>> lists = List::of;
+        Function<Object[], Set<Object>> sets = Set::of;
+        BiFunction<Object, Object, Set<Object>> pair = Set::of;
+        BiFunction<Object, Object, Map<Object, Object>> one = Map::of;
+        List<Object> list = lists.apply(new Object[] {new Key(1), new Key(2), new Key(3)});
+        Set<Object> set = sets.apply(new Object[] {new Key(1)});
+        return inRefs(eleven) + "|" + att(() -> eleven.contains(null)) + "," + att(() -> eleven.indexOf(null))
+            + "|" + inRefs(List.of(new Object[0])) + "|" + list.size() + "," + inRefs(list) + "," + att(() -> list.contains(null))
+            + "|" + set.size() + "," + inRefs(set) + "," + att(() -> set.contains(null))
+            + "|" + att(() -> pair.apply(new Key(1), new Key(1))) + "|" + inRefs(pair.apply(new Key(1), new Key(2)))
+            + "|" + mapRefs(one.apply(new Key(1), "a"));
+    }
+
+    /// `copyOf` and collector sets and maps, and the map views, reject `null`
+    /// (all but the `entrySet` of the empty map).
+    public static String nullLookups() {
+        Map<Object, Object> copy = Map.copyOf(new HashMap<>(Map.of("k", "v")));
+        Set<Object> one = Set.copyOf(new ArrayList<>(List.of("a"))), three = Set.copyOf(new ArrayList<>(List.of("a", "b", "c")));
+        Set<Object> none = Set.copyOf(new ArrayList<>());
+        Map<Object, Object> empty = Map.copyOf(new HashMap<>());
+        Set<Object> collected = Stream.of((Object) "a", "b").collect(Collectors.toUnmodifiableSet());
+        Map<Object, Object> mapped = Stream.of((Object) "a").collect(Collectors.toUnmodifiableMap(x -> x, x -> x));
+        Map<Object, Object> single = Map.of("a", 1);
+        Predicate<Object> in = three::contains;
+        Function<Object, Object> get = copy::get;
+        return att(() -> copy.containsKey(null)) + att(() -> copy.get(null)) + att(() -> copy.containsValue(null))
+            + att(() -> copy.getOrDefault(null, "d")) + att(() -> copy.get("k")) + att(() -> one.contains(null))
+            + att(() -> three.contains(null)) + att(() -> three.contains("b")) + att(() -> none.contains(null))
+            + att(() -> empty.get(null)) + att(() -> empty.containsKey(null)) + att(() -> collected.contains(null))
+            + att(() -> mapped.get(null)) + att(() -> in.test(null)) + att(() -> in.test("a")) + att(() -> get.apply(null))
+            + att(() -> get.apply("k")) + att(() -> Collections.unmodifiableMap(copy).containsKey(null))
+            + att(() -> single.keySet().contains(null)) + att(() -> single.values().contains(null))
+            + att(() -> single.entrySet().contains(null)) + att(() -> copy.keySet().contains(null))
+            + att(() -> copy.values().contains(null)) + att(() -> copy.entrySet().contains(null))
+            + att(() -> Map.of().entrySet().contains(null))
+            + att(() -> Collections.unmodifiableMap(copy).entrySet().contains(null));
+    }
+
+    /// `containsAll(null)` is a `NullPointerException`, not a failure to run.
+    public static String containsAllNull() {
+        Predicate<Collection<?>> all = Set.of(new Key(1))::containsAll;
+        return att(() -> new ArrayList<>().containsAll(null)) + att(() -> new HashSet<>().containsAll(null))
+            + att(() -> Set.of(new Key(1)).containsAll(null)) + att(() -> List.of(new Key(1)).containsAll(null))
+            + att(() -> all.test(List.of(new Key(1)))) + att(() -> all.test(null));
+    }
+
+    /// The `equals`/`hashCode` calls are the direct call's.
+    public static String referenceCalls() {
+        Map<Object, Object> map = Map.of(new T("a"), 1, new T("b"), 2);
+        Set<Object> set = Set.of(new T("c"), new T("d"));
+        List<Object> list = List.of(new T("e"), new T("f"));
+        Function<Object, Object> get = map::get;
+        Predicate<Object> in = set::contains, listed = list::contains;
+        log.setLength(0);
+        String out = "" + get.apply(new T("b"));
+        log.append('|');
+        out += in.test(new T("d"));
+        log.append('|');
+        out += listed.test(new T("f"));
+        return out + "|" + log;
+    }
+
+    static String tried(Supplier<Object> op) {
+        try { return String.valueOf(op.get()); }
+        catch (NullPointerException e) { return "NPE"; }
+        catch (UnsupportedOperationException e) { return "UOE"; }
+        catch (IndexOutOfBoundsException e) { return e.getMessage(); }
+    }
+
+    /// A `null` varargs array, directly and through a factory reference.
+    public static String nullVarargs() {
+        Function<Object[], List<Object>> lists = List::of;
+        Function<Object[], Set<Object>> sets = Set::of;
+        Function<Map.Entry<Object, Object>[], Map<Object, Object>> entries = Map::ofEntries;
+        Object[] none = null;
+        List<Object[]> streamed = new ArrayList<>();
+        streamed.add(null);
+        return att(() -> List.of((Object[]) null)) + att(() -> Set.of((Object[]) null))
+            + att(() -> Map.ofEntries((Map.Entry<Object, Object>[]) null)) + att(() -> List.of(none)) + att(() -> Set.of(none))
+            + att(() -> lists.apply(null)) + att(() -> sets.apply(null)) + att(() -> entries.apply(null))
+            + att(() -> streamed.stream().map(List::of).toList());
+    }
+
+    static String viewRefs(Map<Object, Object> m) {
+        BiPredicate<Collection<Object>, Object> unbound = Collection::contains;
+        Predicate<Collection<?>> keys = m.keySet()::containsAll, values = m.values()::containsAll;
+        return inRefs(m.keySet()) + "," + tried(() -> unbound.test(m.values(), "v")) + ","
+            + tried(() -> unbound.test(m.values(), null)) + "," + valueRefs(m.values()) + "," + entryRefs((Collection) m.entrySet()) + ","
+            + tried(() -> keys.test(List.of(new Key(1)))) + "," + tried(() -> keys.test(Arrays.asList(new Key(1), null))) + ","
+            + tried(() -> keys.test(Arrays.asList(new Key(5), null))) + "," + tried(() -> values.test(List.of("v")));
+    }
+
+    static String valueRefs(Collection<Object> c) {
+        Predicate<Object> in = c::contains;
+        return tried(() -> in.test("v")) + "," + tried(() -> in.test("w")) + "," + tried(() -> in.test(null));
+    }
+
+    static String entryRefs(Collection<Object> c) {
+        Predicate<Object> in = c::contains;
+        return tried(() -> in.test(Map.entry(new Key(1), "v"))) + "," + tried(() -> in.test(Map.entry(new Key(1), "w")))
+            + "," + tried(() -> in.test(null));
+    }
+
+    /// References through the map views of an immutable map compare with `equals`.
+    public static String mapViewReferences() {
+        Map<Object, Object> one = Map.of(new Key(1), "v");
+        return viewRefs(one) + "|" + viewRefs(Collections.unmodifiableMap(one)) + "|" + viewRefs(Collections.synchronizedMap(one))
+            + "|" + viewRefs(Collections.unmodifiableMap(Collections.synchronizedMap(one)))
+            + "|" + viewRefs(Map.of()) + "|" + viewRefs(Stream.of("v").collect(Collectors.toUnmodifiableMap(x -> new Key(1), x -> x)));
+    }
+
+    /// `containsAll` on the views of an immutable map and on a `copyOf` set
+    /// compares with `equals` and stops at the first absent element.
+    public static String viewContainsAll() {
+        Map<Object, Object> one = Map.of(new Key(1), new Key(2));
+        Set<Object> copy = Set.copyOf(List.of(1, 2)), words = Set.copyOf(List.of("a", "b", "c"));
+        Map<Object, Object> map = Map.copyOf(Map.of(1, 2));
+        return tried(() -> one.keySet().containsAll(List.of(new Key(1)))) + tried(() -> one.values().containsAll(List.of(new Key(2))))
+            + tried(() -> one.keySet().containsAll(List.of(new Key(1), new Key(9)))) + tried(() -> one.keySet().containsAll(Set.of(new Key(1))))
+            + tried(() -> one.entrySet().containsAll(List.of()))
+            + tried(() -> copy.containsAll(Arrays.asList(3, null))) + tried(() -> copy.containsAll(Arrays.asList(1, null)))
+            + tried(() -> copy.containsAll(Arrays.asList(null, 3))) + tried(() -> words.containsAll(Arrays.asList("a", "z", null)))
+            + tried(() -> Collections.unmodifiableSet(copy).containsAll(Arrays.asList(3, null)))
+            + tried(() -> map.keySet().containsAll(Arrays.asList(3, null))) + tried(() -> map.keySet().containsAll(Arrays.asList(1, null)))
+            + tried(() -> map.values().containsAll(Arrays.asList(1, null))) + tried(() -> map.values().containsAll(Arrays.asList(2, null)));
+    }
+
+    static String searches(List<Object> l) {
+        Predicate<Object> in = l::contains;
+        Function<Object, Integer> first = l::indexOf, last = l::lastIndexOf;
+        Predicate<Collection<?>> all = l::containsAll;
+        return tried(() -> l.contains(new Key(1))) + "," + tried(() -> l.indexOf(new Key(1))) + "," + tried(() -> l.lastIndexOf(new Key(1)))
+            + "," + tried(() -> l.contains(null)) + "," + tried(() -> l.indexOf(null)) + "," + tried(() -> l.lastIndexOf(null))
+            + "," + tried(() -> in.test(new Key(1))) + "," + tried(() -> in.test(new Key(9))) + "," + tried(() -> in.test(null))
+            + "," + tried(() -> first.apply(new Key(1))) + "," + tried(() -> last.apply(new Key(1))) + "," + tried(() -> first.apply(null))
+            + "," + tried(() -> l.containsAll(Arrays.asList(new Key(1), null))) + "," + tried(() -> l.containsAll(Arrays.asList(new Key(99), null)))
+            + "," + tried(() -> all.test(List.of(new Key(2))));
+    }
+
+    static List<Object> three() { return List.of(new Key(1), new Key(2), new Key(1)); }
+
+    /// Reversed views search as their list does, `null` included.
+    public static String reversedLists() {
+        return searches(three().reversed()) + "|" + searches(List.of((Object) new Key(1), new Key(2)).reversed())
+            + "|" + searches(List.of((Object) new Key(1)).reversed()) + "|" + searches(List.of().reversed())
+            + "|" + searches(elevenKeys().reversed()) + "|" + searches(List.of(new Object[] {new Key(1), new Key(2)}).reversed())
+            + "|" + searches(List.copyOf(new ArrayList<>(three())).reversed())
+            + "|" + searches(Stream.of((Object) new Key(1), new Key(2)).toList().reversed())
+            + "|" + searches(Collections.unmodifiableList(three().reversed())) + "|" + searches(Collections.synchronizedList(three().reversed()))
+            + "|" + searches(Collections.synchronizedList(three()).reversed()) + "|" + searches(three().reversed().reversed());
+    }
+
+    /// Method references to the searches of lists the program can change.
+    public static String listReferences() {
+        return searches(new ArrayList<>(three())) + "|" + searches(new LinkedList<>(three()))
+            + "|" + searches(new ArrayList<>(three()).reversed()) + "|" + searches(new LinkedList<>(three()).reversed())
+            + "|" + searches(Arrays.asList(new Key(1), new Key(2))) + "|" + searches(Collections.unmodifiableList(new ArrayList<>(three())));
+    }
+
+    static String logged(Supplier<Object> op) {
+        log.setLength(0);
+        String answer = tried(op);
+        return answer + "/" + log;
+    }
+
+    static String order(List<Object> l) {
+        return logged(() -> l.contains(new T("b"))) + " " + logged(() -> l.indexOf(new T("b"))) + " " + logged(() -> l.lastIndexOf(new T("b")))
+            + " " + logged(() -> l.contains(l.get(0))) + " " + logged(() -> l.indexOf(l.get(l.size() - 1)))
+            + " " + logged(() -> l.lastIndexOf(l.get(0))) + " " + logged(() -> l.contains(null))
+            + " " + logged(() -> l.containsAll(List.of(new T("b"), new T("c"))));
+    }
+
+    static List<Object> letters() { return List.of(new T("a"), new T("b"), new T("c"), new T("d")); }
+
+    /// The `equals` calls of a reversed view and its sub-lists, in order.
+    public static String reversedCalls() {
+        List<Object> list = Stream.of((Object) new T("a"), new T("b"), new T("c"), new T("d")).toList();
+        return order(letters().reversed()) + "|" + order(new ArrayList<>(letters()).reversed())
+            + "|" + order(new LinkedList<>(letters()).reversed()) + "|" + order(list.reversed()) + "|" + order(list)
+            + "|" + order(list.subList(1, 3)) + "|" + order(list.reversed().subList(1, 3))
+            + "|" + order(letters().reversed().subList(1, 3)) + "|" + order(letters().reversed().subList(0, 3).subList(1, 3))
+            + "|" + order(new ArrayList<>(letters()).reversed().subList(1, 3))
+            + "|" + order(Collections.unmodifiableList(letters().reversed()).subList(1, 3))
+            + "|" + order(List.of((Object) new T("a"), new T("b")).reversed())
+            + "|" + logged(() -> letters().reversed().equals(new ArrayList<>(List.of(new T("d"), new T("c"), new T("b"), new T("a")))));
+    }
+
+    /// A reversed view's `subList`, and `Stream.toList()`'s, as objects.
+    public static String reversedSubLists() {
+        List<Object> list = three(), sub = list.reversed().subList(0, 2);
+        List<Object> streamed = Stream.of((Object) 1, 2, 3).toList().subList(0, 2);
+        return (sub instanceof List) + "," + ((Object) sub instanceof RandomAccess) + "," + sub.getClass().getName() + ","
+            + sub.reversed().getClass().getName() + "," + sub + "," + sub.size() + "," + sub.equals(List.of(new Key(1), new Key(2)))
+            + "," + tried(() -> sub.add(1)) + "," + tried(() -> sub.remove(new Key(1))) + "," + tried(() -> list.reversed().remove(new Key(1)))
+            + "," + tried(() -> list.reversed().subList(0, 4)) + "," + tried(() -> list.reversed().subList(2, 1))
+            + "," + tried(() -> streamed.add(4)) + "," + streamed.contains(null) + "," + streamed + "," + list;
+    }
+
+    enum Shade { RED }
+
+    /// `containsValue` of a literal or cached box that is the stored value,
+    /// directly and through an unmodifiable view.
+    public static String identityValues() {
+        IdentityHashMap<Object, Object> m = new IdentityHashMap<>();
+        m.put("k", "v");
+        m.put(Shade.RED, 1);
+        m.put("two", 2);
+        Map<Object, Object> view = Collections.unmodifiableMap(m);
+        IdentityHashMap<Object, Object> made = new IdentityHashMap<>();
+        made.put("k", new Integer(1));
+        return m.containsValue("v") + "," + view.containsValue("v") + "," + m.containsValue(1) + "," + view.containsValue(2)
+            + "," + view.containsValue(3) + "," + made.containsValue(1);
+    }
+
+    record Id(int n) { }
+
+    static String thrown(java.util.function.Supplier<Object> call) {
+        try { return String.valueOf(call.get()); } catch (RuntimeException e) { return e.getClass().getSimpleName(); }
+    }
+
+    static String has(Collection<?> in, Object hit, Object miss) {
+        Predicate<Object> ref = in::contains;
+        return in.contains(hit) + "" + in.contains(miss) + ref.test(hit) + ref.test(miss);
+    }
+
+    static <T extends Map<Object, Object>> T with(T map, Object key, Object value) {
+        map.put(key, value);
+        return map;
+    }
+
+    /// `contains`/`containsAll` as method references on a `HashSet` and on
+    /// the views of maps that can change run the direct call's lookup.
+    public static String mutableViewReferences() {
+        Id one = new Id(1), two = new Id(2);
+        String out = has(new HashSet<>(List.of(new Id(1))), one, two);
+        out += "," + has(with(new HashMap<>(), new Id(1), 1).keySet(), one, two);
+        out += "," + has(with(new HashMap<>(), new Id(1), 1).entrySet(), Map.entry(one, 1), Map.entry(two, 1));
+        out += "," + has(Collections.singletonMap(new Id(1), 1).keySet(), one, two);
+        out += "," + has(Collections.singletonMap(new Id(1), 1).entrySet(), Map.entry(one, 1), Map.entry(two, 1));
+        out += "," + has(Collections.unmodifiableMap(with(new LinkedHashMap<>(), new Id(1), 1)).keySet(), one, two);
+        out += "," + has(Collections.unmodifiableMap(with(new LinkedHashMap<>(), new Id(1), 1)).entrySet(),
+            Map.entry(one, 1), Map.entry(two, 1));
+        Map<Object, Object> m = with(new HashMap<>(), new Id(1), 1);
+        out += "," + m.keySet().containsAll(List.of(new Id(1))) + m.keySet().containsAll(List.of(new Id(2)));
+        out += m.entrySet().containsAll(List.of(Map.entry(new Id(1), 1))) + "" + m.entrySet().containsAll(List.of(Map.entry(new Id(1), 2)));
+        Predicate<Object> sorted = with(new TreeMap<>(), "a", 1).keySet()::contains;
+        return out + "," + thrown(() -> sorted.test(null)) + sorted.test("a") + sorted.test("b");
+    }
+
+    /// A sorted map's `keySet` finds by its order, not by `equals`.
+    public static String sortedKeyViews() {
+        Map<Object, Object> byCase = with(new TreeMap<Object, Object>((Comparator<Object>) (Comparator<?>) String.CASE_INSENSITIVE_ORDER), "a", 1);
+        Object id = new UUID(1, 2), wait = java.time.Duration.ofSeconds(1);
+        return has(with(new TreeMap<>(), id, 1).keySet(), new UUID(1, 2), new UUID(1, 3))
+            + "," + has(with(new TreeMap<>(), wait, 1).keySet(), java.time.Duration.ofSeconds(1), java.time.Duration.ofSeconds(2))
+            + "," + has(byCase.keySet(), "A", "b")
+            + byCase.keySet().containsAll(List.of("A")) + byCase.keySet().containsAll(List.of("b"))
+            + "," + has(with(new TreeMap<>(), "a", id).values(), new UUID(1, 2), new UUID(1, 3));
+    }
+
+    /// Lists of values that differ by name: a miss is `false`.
+    public static String distinctMembers() throws Exception {
+        return has(new ArrayList<Object>(List.of(java.net.URI.create("a:b"))), java.net.URI.create("a:b"), java.net.URI.create("a:c"))
+            + "," + has(new ArrayList<Object>(List.of(String.class.getMethod("length"))),
+                String.class.getMethod("length"), String.class.getMethod("isEmpty"))
+            + "," + has(new ArrayList<Object>(List.of(Integer.class.getField("MAX_VALUE"))),
+                Integer.class.getField("MAX_VALUE"), Integer.class.getField("MIN_VALUE"))
+            + "," + has(new ArrayList<Object>(List.of(String.class.getConstructor())),
+                String.class.getConstructor(), String.class.getConstructor(String.class))
+            + "," + has(new ArrayList<Object>(List.of(new HashMap<>(Map.of("a", 1)))),
+                new HashMap<>(Map.of("a", 1)), new HashMap<>(Map.of("a", 2)));
+    }
+
+    /// The views of the immutable maps (and `Set.copyOf`) compare list,
+    /// `Optional` and `UUID` keys, and a `SimpleEntry`, with `equals`.
+    public static String immutableViewKeys() {
+        Object list = List.of(new Id(1)), opt = Optional.of(new Id(1)), id = new UUID(1, 2);
+        Object[] stored = {list, opt, id};
+        Object[] equal = {List.of(new Id(1)), Optional.of(new Id(1)), new UUID(1, 2)};
+        Object[] other = {List.of(new Id(2)), Optional.of(new Id(2)), new UUID(1, 3)};
+        String out = "";
+        for (int i = 0; i < 3; i++) {
+            Set<Object> keys = Map.of(stored[i], 1).keySet();
+            out += has(keys, equal[i], other[i]) + keys.containsAll(List.of(equal[i])) + keys.containsAll(List.of(other[i])) + ",";
+        }
+        Set<Object> copy = Set.copyOf(List.of(id));
+        out += has(copy, new UUID(1, 2), new UUID(1, 3)) + copy.containsAll(List.of(new UUID(1, 2))) + ",";
+        out += has(Map.of("a", "b").entrySet(), new AbstractMap.SimpleEntry<>("a", "b"), new AbstractMap.SimpleEntry<>("a", "c")) + ",";
+        return out + has(Map.copyOf(Map.of("a", "b")).entrySet(), new AbstractMap.SimpleEntry<>("a", "b"),
+            new AbstractMap.SimpleEntry<>("b", "b"));
+    }
+
+    /// `Collections.nCopies` searches with the needle's `equals`.
+    public static String copiesSearches() {
+        List<Object> copies = Collections.nCopies(3, new Id(1)), none = Collections.nCopies(0, new Id(1));
+        Function<Object, Object> first = copies::indexOf, last = copies::lastIndexOf;
+        return has(copies, new Id(1), new Id(2)) + "," + copies.indexOf(new Id(1)) + first.apply(new Id(1))
+            + "," + copies.lastIndexOf(new Id(1)) + last.apply(new Id(1)) + "," + copies.indexOf(new Id(2))
+            + "," + copies.containsAll(List.of(new Id(1), new Id(1))) + copies.containsAll(List.of(new Id(2)))
+            + "," + none.contains(new Id(1)) + none.indexOf(new Id(1))
+            + "," + Collections.<Object>nCopies(2000, new Id(1)).lastIndexOf(new Id(1));
+    }
+
+    static List<Object> six() {
+        return new ArrayList<>(List.of(1, 2, 3, 4, 5, 6));
+    }
+
+    /// A `subList` of a reversed view reads the list as it is now.
+    public static String reversedSubListReads() {
+        List<Object> b = six(), s = b.reversed().subList(1, 3), all = b.reversed().subList(0, 6).subList(1, 5);
+        Predicate<Object> ref = s::contains;
+        String out = s + "" + all;
+        b.set(3, 40);
+        b.set(2, 30);
+        out += s + "" + all + s.contains(40) + ref.test(40) + s.contains(4) + s.indexOf(40) + s.lastIndexOf(5)
+            + s.containsAll(List.of(40, 5)) + s.equals(List.of(5, 40)) + Objects.equals(List.of(5, 40), s)
+            + (s.hashCode() == List.of(5, 40).hashCode()) + s.reversed() + s.stream().map(String::valueOf).collect(Collectors.joining())
+            + new ArrayList<>(s);
+        List<Object> rv = b.reversed();
+        var it = b.iterator();
+        rv.add("k");
+        out += "," + thrown(it::next) + thrown(s::size) + thrown(() -> ref.test(40)) + thrown(all::toString) + b;
+        List<Object> c = six(), head = c.subList(0, 2);
+        c.reversed().addFirst("z");
+        return out + thrown(head::size) + c;
+    }
+
+    /// One write through a `subList` of a reversed view.
+    static String reversedWrite(int op) {
+        List<Object> b = op == 9 ? new LinkedList<>(six()) : six(), s = b.reversed().subList(1, 5);
+        switch (op) {
+            case 0 -> s.add("k");
+            case 1 -> s.addFirst("k");
+            case 2 -> s.addLast("k");
+            case 3 -> s.clear();
+            case 4 -> s.removeFirst();
+            case 5 -> s.removeLast();
+            case 6 -> s.removeIf(o -> (Integer) o % 2 == 0);
+            case 7 -> s.sort(null);
+            case 8 -> s.subList(0, 2).add("k");
+            case 9 -> s.add("k");
+            case 10 -> s.add(1, "k");
+            case 11 -> s.set(0, "k");
+            case 12 -> s.remove(0);
+            case 13 -> { var i = s.iterator(); i.next(); i.remove(); }
+            case 14 -> s.replaceAll(o -> "k");
+            case 15 -> Collections.swap(s, 0, 1);
+            case 16 -> Collections.sort((List<Integer>) (List<?>) s);
+            case 17 -> Collections.reverse(s);
+            case 18 -> s.addAll(List.of("k", "l"));
+            case 19 -> s.remove((Object) 3);
+            default -> throw new AssertionError();
+        }
+        return s + "" + b;
+    }
+    public static String reversedWrite0() { return reversedWrite(0); }
+    public static String reversedWrite1() { return reversedWrite(1); }
+    public static String reversedWrite2() { return reversedWrite(2); }
+    public static String reversedWrite3() { return reversedWrite(3); }
+    public static String reversedWrite4() { return reversedWrite(4); }
+    public static String reversedWrite5() { return reversedWrite(5); }
+    public static String reversedWrite6() { return reversedWrite(6); }
+    public static String reversedWrite7() { return reversedWrite(7); }
+    public static String reversedWrite8() { return reversedWrite(8); }
+    public static String reversedWrite9() { return reversedWrite(9); }
+    public static String reversedWrite10() { return reversedWrite(10); }
+    public static String reversedWrite11() { return reversedWrite(11); }
+    public static String reversedWrite12() { return reversedWrite(12); }
+    public static String reversedWrite13() { return reversedWrite(13); }
+    public static String reversedWrite14() { return reversedWrite(14); }
+    public static String reversedWrite15() { return reversedWrite(15); }
+    public static String reversedWrite16() { return reversedWrite(16); }
+    public static String reversedWrite17() { return reversedWrite(17); }
+    public static String reversedWrite18() { return reversedWrite(18); }
+    public static String reversedWrite19() { return reversedWrite(19); }
 }
 "#;
 
@@ -527,6 +1009,118 @@ fn identity_hash_maps_keep_identity() {
     );
 }
 
+/// #752: `map::get`, `containsKey`, `getOrDefault`, `containsValue` and
+/// `contains` as method references on `Map.of`/`Set.of`/`List.of` run the
+/// direct call's lookup (the host's matched keys by object identity).
+#[test]
+fn immutable_lookup_references_use_equals() {
+    assert_exact(
+        "immutable-lookup-references-use-equals",
+        &[
+            (
+                "referenceGet",
+                "a,null,Key[id=20],l1,true,false,true,false,a,d,true,a",
+            ),
+            (
+                "referenceContains",
+                "truefalse,truefalse,truefalse,truefalse,truefalse,1",
+            ),
+            ("referenceNulls", "NPENPENPENPENPENPENPE,null"),
+            ("referenceCalls", "2truetrue|hbeb|eded|efef"),
+        ],
+    );
+}
+
+/// The same lookups through the synchronized and unmodifiable views, by
+/// `indexOf`/`lastIndexOf`, on the varargs and factory-reference
+/// collections, and `null` in every one that rejects it.
+#[test]
+fn immutable_lookups_through_views_and_factories() {
+    assert_exact(
+        "immutable-lookups-through-views-and-fact",
+        &[
+            (
+                "referenceViews",
+                "a,NPE,true,NPE,d,NPE,true,NPE|a,NPE,true,NPE,d,NPE,true,NPE|a,NPE,true,NPE,d,NPE,true,NPE|true,false,NPE|true,false,NPE|true,true,NPE",
+            ),
+            ("unmodifiableLookups", "a,NPE,true,NPE,d,true,NPE"),
+            (
+                "referenceIndexOf",
+                "0,2,-1,NPE,NPE|0,2,-1,NPE,NPE|0,2,-1,NPE,NPE|0,0,8,NPE,NPE|0,0,-1,-1,-1|true,false,false",
+            ),
+            (
+                "varargsReferences",
+                "true,true,NPE|NPE,NPE|false,false,NPE|3,true,false,NPE,NPE|1,true,false,NPE,NPE|duplicate element: Key[id=1]|true,false,NPE|a,NPE,true,NPE,d,NPE,true,NPE",
+            ),
+            (
+                "nullLookups",
+                "NPENPENPENPEvNPENPEtrueNPENPENPENPENPENPEtrueNPEvNPENPENPENPENPENPENPEfalsefalse",
+            ),
+            ("containsAllNull", "NPENPENPENPEtrueNPE"),
+        ],
+    );
+}
+
+/// A `null` varargs array throws, and references through the map views of an
+/// immutable map, `containsAll` on them and `containsValue` of a stored
+/// literal answer as Java does.
+#[test]
+fn immutable_views_and_null_varargs() {
+    assert_exact(
+        "immutable-views-and-null-varargs",
+        &[
+            ("nullVarargs", "NPENPENPENPENPENPENPENPENPE"),
+            (
+                "mapViewReferences",
+                "true,false,NPE,true,NPE,true,false,NPE,true,false,NPE,true,NPE,false,true|true,false,NPE,true,NPE,true,false,NPE,true,false,false,true,NPE,false,true|true,false,NPE,true,NPE,true,false,NPE,true,false,NPE,true,NPE,false,true|true,false,NPE,true,NPE,true,false,NPE,true,false,false,true,NPE,false,true|false,false,NPE,false,NPE,false,false,NPE,false,false,false,false,false,false,false|true,false,NPE,true,NPE,true,false,NPE,true,false,NPE,true,NPE,false,true",
+            ),
+            (
+                "viewContainsAll",
+                "truetruefalsetruetruefalseNPENPEfalsefalsefalseNPEfalseNPE",
+            ),
+        ],
+    );
+    // The answer is Java's; the one count is the deprecated constructor the row starts with.
+    let fixture = fixture("immutable-views-identity-values");
+    let mut host = fixture.jar.seed_host(StdHost::new());
+    assert_eq!(
+        fixture.text_on(&mut host, "identityValues"),
+        "true,true,true,true,false,false"
+    );
+    assert_eq!(
+        host.unknown_host_calls(),
+        [("java/lang/Integer#<init>(I)V".to_owned(), 1)]
+    );
+}
+
+/// Reversed views and their sub-lists search as their list does (the same
+/// `equals` calls, `null` refused or not), also through method references,
+/// as do the lists a program can change.
+#[test]
+fn reversed_lists_search_like_their_list() {
+    assert_exact(
+        "reversed-lists-search-like-their-list",
+        &[
+            (
+                "reversedLists",
+                "true,0,2,NPE,NPE,NPE,true,false,NPE,0,2,NPE,NPE,false,true|true,1,1,NPE,NPE,NPE,true,false,NPE,1,1,NPE,NPE,false,true|true,0,0,NPE,NPE,NPE,true,false,NPE,0,0,NPE,NPE,false,false|false,-1,-1,NPE,NPE,NPE,false,false,NPE,-1,-1,NPE,false,false,false|true,10,10,NPE,NPE,NPE,true,true,NPE,10,10,NPE,NPE,false,true|true,1,1,NPE,NPE,NPE,true,false,NPE,1,1,NPE,NPE,false,true|true,0,2,NPE,NPE,NPE,true,false,NPE,0,2,NPE,NPE,false,true|true,1,1,false,-1,-1,true,false,false,1,1,-1,false,false,true|true,0,2,NPE,NPE,NPE,true,false,NPE,0,2,NPE,NPE,false,true|true,0,2,NPE,NPE,NPE,true,false,NPE,0,2,NPE,NPE,false,true|true,0,2,NPE,NPE,NPE,true,false,NPE,0,2,NPE,NPE,false,true|true,0,2,NPE,NPE,NPE,true,false,NPE,0,2,NPE,NPE,false,true",
+            ),
+            (
+                "listReferences",
+                "true,0,2,false,-1,-1,true,false,false,0,2,-1,false,false,true|true,0,2,false,-1,-1,true,false,false,0,2,-1,false,false,true|true,0,2,false,-1,-1,true,false,false,0,2,-1,false,false,true|true,0,2,false,-1,-1,true,false,false,0,2,-1,false,false,true|true,0,0,false,-1,-1,true,false,false,0,0,-1,false,false,true|true,0,2,false,-1,-1,true,false,false,0,2,-1,false,false,true",
+            ),
+            (
+                "reversedCalls",
+                "true/ebeb 2/ebebeb 2/ebeb true/ededed 3/eaeaea 0/ededed NPE/ true/ebebececec|true/ebeb 2/ebebeb 2/ebeb true/edededed 3/eaeaeaea 0/edededed false/ true/ebebececec|true/ebeb 2/ebebeb 2/ebeb true/edededed 3/eaeaeaea 0/edededed false/ true/ebebececec|true/ebeb 2/ebebeb 2/ebeb true/ededed 3/eaeaea 0/ededed false/ true/ebebececec|true/ebeb 1/ebeb 1/ebebeb true/ 3/ededed 0/eaeaea false/ true/ebebececec|true/eb 0/eb 0/ebeb true/ 1/ec 0/eb false/ true/ebecec|true/eb 1/ebeb 1/eb true/ec 1/eb 0/ec false/ true/ebecec|true/eb 1/ebeb 1/eb true/ec 1/eb 0/ec NPE/ true/ebecec|true/eb 1/ebeb 1/eb true/ec 1/eb 0/ec NPE/ true/ebecec|true/eb 1/ebeb 1/eb true/ecec 1/ebeb 0/ecec false/ true/ebecec|true/eb 1/ebeb 1/eb true/ec 1/eb 0/ec NPE/ true/ebecec|true/ebeb 0/eb 0/ebeb true/ebeb 1/eaea 0/ebeb NPE/ false/ebebecec|true/edecebea",
+            ),
+            (
+                "reversedSubLists",
+                "true,false,java.util.ReverseOrderListView,java.util.ImmutableCollections$SubList,[Key[id=1], Key[id=2]],2,true,UOE,UOE,UOE,Range [0, 4) out of bounds for length 3,Range [2, 1) out of bounds for length 3,UOE,false,[1, 2],[Key[id=1], Key[id=2], Key[id=1]]",
+            ),
+        ],
+    );
+}
+
 /// Generated programs: every duplicate check, lookup, `hashCode` and
 /// `equals`, with their `hashCode`/`equals` calls, matches JDK 25.
 #[test]
@@ -587,6 +1181,102 @@ fn random_set_of_and_map_of_programs_match_jdk_25() {
     );
 }
 
+/// A method reference to `contains` on a `HashSet` or on a view of a map that
+/// can change compares as the direct call does, as do a sorted map's
+/// `keySet`, lists of JDK values that differ by name, the immutable maps'
+/// views and `Collections.nCopies`.
+#[test]
+fn lookups_that_need_equals_on_jdk_collections() {
+    assert_exact(
+        "lookups-that-need-equals-on-jdk-collecti",
+        &[
+            (
+                "mutableViewReferences",
+                "truefalsetruefalse,truefalsetruefalse,truefalsetruefalse,truefalsetruefalse,truefalsetruefalse,truefalsetruefalse,truefalsetruefalse,truefalsetruefalse,NullPointerExceptiontruefalse",
+            ),
+            (
+                "sortedKeyViews",
+                "truefalsetruefalse,truefalsetruefalse,truefalsetruefalsetruefalse,truefalsetruefalse",
+            ),
+            (
+                "distinctMembers",
+                "truefalsetruefalse,truefalsetruefalse,truefalsetruefalse,truefalsetruefalse,truefalsetruefalse",
+            ),
+            (
+                "immutableViewKeys",
+                "truefalsetruefalsetruefalse,truefalsetruefalsetruefalse,truefalsetruefalsetruefalse,truefalsetruefalsetrue,truefalsetruefalse,truefalsetruefalse",
+            ),
+            (
+                "copiesSearches",
+                "truefalsetruefalse,00,22,-1,truefalse,false-1,1999",
+            ),
+        ],
+    );
+}
+
+/// A `subList` of a reversed view reads the list as it is now, and fails fast
+/// once the list's size changes.
+#[test]
+fn reversed_sub_lists_read_their_list_live() {
+    assert_exact(
+        "reversed-sub-lists-read-their-list-live",
+        &[(
+            "reversedSubListReads",
+            "[5, 4][5, 4, 3, 2][5, 40][5, 40, 30, 2]truetruefalse10truetruetruetrue[40, 5]540[5, 40],ConcurrentModificationExceptionConcurrentModificationExceptionConcurrentModificationExceptionConcurrentModificationException[k, 1, 2, 30, 40, 5, 6]ConcurrentModificationException[1, 2, 3, 4, 5, 6, z]",
+        )],
+    );
+}
+
+/// A write through a `subList` of a reversed view reaches the list, as JDK 25
+/// makes it; an iterator's `remove` (13), `replaceAll` (14) and
+/// `Collections.swap` (15) are counted.
+#[test]
+fn writes_through_reversed_sub_lists_reach_their_list() {
+    let fixture = fixture("writes-through-reversed-sub-lists-reach");
+    let java = [
+        "[5, 4, 3, 2, k][1, k, 2, 3, 4, 5, 6]",
+        "[k, 5, 4, 3, 2][1, 2, 3, 4, 5, k, 6]",
+        "[5, 4, 3, 2, k][1, k, 2, 3, 4, 5, 6]",
+        "[][1, 6]",
+        "[4, 3, 2][1, 2, 3, 4, 6]",
+        "[5, 4, 3][1, 3, 4, 5, 6]",
+        "[5, 3][1, 3, 5, 6]",
+        "[2, 3, 4, 5][1, 5, 4, 3, 2, 6]",
+        "[5, 4, k, 3, 2][1, 2, 3, k, 4, 5, 6]",
+        "[5, 4, 3, 2, k][1, k, 2, 3, 4, 5, 6]",
+        "[5, k, 4, 3, 2][1, 2, 3, 4, k, 5, 6]",
+        "[k, 4, 3, 2][1, 2, 3, 4, k, 6]",
+        "[4, 3, 2][1, 2, 3, 4, 6]",
+        "[4, 3, 2][1, 2, 3, 4, 6]",
+        "[k, k, k, k][1, k, k, k, k, 6]",
+        "[4, 5, 3, 2][1, 2, 3, 5, 4, 6]",
+        "[2, 3, 4, 5][1, 5, 4, 3, 2, 6]",
+        "[2, 3, 4, 5][1, 5, 4, 3, 2, 6]",
+        "[5, 4, 3, 2, k, l][1, l, k, 2, 3, 4, 5, 6]",
+        "[5, 4, 2][1, 2, 4, 5, 6]",
+    ];
+    for (op, expected) in java.iter().enumerate() {
+        let method = format!("reversedWrite{op}");
+        let mut host = fixture.jar.seed_host(StdHost::new());
+        let answer = fixture.jar.invoke_method(
+            "demo/Probe",
+            &method,
+            "()Ljava/lang/String;",
+            None,
+            &mut host,
+        );
+        if matches!(op, 13..=15) {
+            assert!(host.unknown_host_call_count() > 0, "{method}: {answer:?}");
+            continue;
+        }
+        assert!(
+            matches!(&answer, Ok(Value::Ref(Some(text))) if text == expected),
+            "{method}: {answer:?}, JDK 25: {expected}"
+        );
+        assert_eq!(host.unknown_host_call_count(), 0, "{method}");
+    }
+}
+
 /// What no run can reproduce is counted: the iteration order of a
 /// `Set.of`/`Map.of` of two or more (JDK 25 printed `[c, b, a]|{b=2, a=1}`
 /// for this one), and an `IdentityHashMap` lookup by a string whose equal
@@ -616,4 +1306,462 @@ fn random_orders_and_ambiguous_identities_are_counted() {
     assert!(host.unknown_host_calls().iter().any(|(call, count)| call
         == "java/lang/String#valueOf(Ljava/lang/Object;)Ljava/lang/String;"
         && *count > 0));
+}
+
+const ANSWERS: &str = r#"package demo;
+
+import java.util.*;
+import java.util.concurrent.*;
+import java.util.function.*;
+
+public class Answers {
+    static int calls;
+    static int next;
+    static StringBuilder log = new StringBuilder();
+
+    static class Fresh { public int hashCode() { calls++; return ++next; } }
+
+    static class Fixed { public int hashCode() { calls++; return 3; } }
+
+    static class Shifting {
+        public int hashCode() { calls++; return ++next; }
+        public boolean equals(Object o) { return o == this; }
+    }
+
+    static class Named {
+        final String name;
+        Named(String name) { this.name = name; }
+        public boolean equals(Object o) {
+            log.append(o instanceof Named n ? n.name : "?");
+            return o instanceof Named n && n.name.equals(name);
+        }
+        public int hashCode() { return name.hashCode(); }
+    }
+
+    interface Body { Object run(); }
+
+    static String run(Body body) {
+        calls = 0;
+        log.setLength(0);
+        String r;
+        try {
+            r = String.valueOf(body.run());
+        } catch (NullPointerException e) {
+            r = "NPE " + e.getMessage();
+        } catch (RuntimeException e) {
+            r = e.getClass().getSimpleName();
+        }
+        return r + " " + calls + log;
+    }
+
+    static <K, V> HashMap<K, V> map(K k, V v) {
+        var m = new HashMap<K, V>();
+        m.put(k, v);
+        return m;
+    }
+
+    static HashMap<String, Named> three() {
+        var m = new HashMap<String, Named>();
+        m.put("c", new Named("x"));
+        m.put("a", new Named("y"));
+        m.put("b", new Named("z"));
+        return m;
+    }
+
+    static ArrayList<Integer> ints() { return new ArrayList<>(List.of(1, 2, 3)); }
+
+    public static String freshSetReference() {
+        var k = new Fresh();
+        var s = new HashSet<>(List.of(k));
+        Predicate<Fresh> f = s::contains;
+        return run(() -> f.test(k));
+    }
+
+    public static String fixedSetReference() {
+        var k = new Fixed();
+        var s = new HashSet<>(List.of(k));
+        Predicate<Fixed> f = s::contains;
+        return run(() -> f.test(k));
+    }
+
+    public static String optionalKey() {
+        var k = Optional.of(new Shifting());
+        var m = map(k, 1);
+        return run(() -> m.keySet().contains(k));
+    }
+
+    public static String unmodifiableTree() {
+        var t = new TreeSet<String>((a, b) -> 1);
+        t.add("a");
+        var s = Collections.unmodifiableSet(t);
+        return run(() -> s.contains("a"));
+    }
+
+    public static String namedTree() {
+        var k = new Named("k");
+        var t = new TreeSet<Named>((a, b) -> { log.append('c'); return 0; });
+        t.add(k);
+        var s = Collections.unmodifiableSet(t);
+        return run(() -> s.contains(k));
+    }
+
+    public static String valuesHoldItself() {
+        var m = three();
+        var v = m.get("c");
+        return run(() -> m.values().contains(v));
+    }
+
+    public static String valuesHoldAllOfItself() {
+        var m = three();
+        var v = m.get("c");
+        return run(() -> m.values().containsAll(List.of(v)));
+    }
+
+    public static String linkedValuesHoldItself() {
+        var v = new Named("y");
+        var m = new LinkedHashMap<String, Named>();
+        m.put("b", new Named("z"));
+        m.put("a", v);
+        return run(() -> m.values().contains(v));
+    }
+
+    public static String unmodifiableValuesEqual() {
+        var u = Collections.unmodifiableMap(map(1, new Named("q")));
+        return run(() -> u.values().contains(new Named("q")));
+    }
+
+    public static String identityValueOtherString() {
+        var m = new IdentityHashMap<String, String>();
+        m.put("k", "v");
+        return run(() -> m.containsValue(new String("v")));
+    }
+
+    public static String clearEmptyReversed() {
+        var b = new ArrayList<Integer>();
+        var s = b.subList(0, 0);
+        b.reversed().clear();
+        return run(() -> s.size());
+    }
+
+    public static String clearEmptyLinked() {
+        var b = new LinkedList<Integer>();
+        var s = b.subList(0, 0);
+        b.reversed().clear();
+        return run(() -> s.size());
+    }
+
+    public static String equalsString() {
+        var b = ints();
+        var s = b.reversed().subList(0, 2);
+        b.add(4);
+        return run(() -> s.equals("x"));
+    }
+
+    public static String equalsSet() {
+        var b = ints();
+        var s = b.reversed().subList(0, 2);
+        b.add(4);
+        return run(() -> s.equals(Set.of(1)));
+    }
+
+    public static String equalsNull() {
+        var b = ints();
+        var s = b.reversed().subList(0, 2);
+        b.add(4);
+        return run(() -> s.equals(null));
+    }
+
+    public static String equalsQueue() {
+        var b = ints();
+        var s = b.reversed().subList(0, 2);
+        b.add(4);
+        return run(() -> s.equals(new ArrayDeque<>()));
+    }
+
+    public static String equalsStaleList() {
+        var b = ints();
+        var s = b.reversed().subList(0, 2);
+        b.add(4);
+        return run(() -> s.equals(List.of(1)));
+    }
+
+    public static String npeListOf() {
+        return run(() -> List.of((Object[]) null));
+    }
+
+    public static String npeOfEntries() {
+        return run(() -> Map.ofEntries((Map.Entry<Object, Object>[]) null));
+    }
+
+    public static String npeGetOne() {
+        return run(() -> Map.of(1, 2).get(null));
+    }
+
+    public static String npeGetTwo() {
+        return run(() -> Map.of(1, 2, 3, 4).get(null));
+    }
+
+    public static String npeKeyTwo() {
+        return run(() -> Map.of(1, 2, 3, 4).containsKey(null));
+    }
+
+    public static String npeSetTwo() {
+        return run(() -> Set.of(1, 2).contains(null));
+    }
+
+    public static String npeListAll() {
+        return run(() -> List.of(1).containsAll(null));
+    }
+
+    public static String npeArrayList() {
+        return run(() -> new ArrayList<>().containsAll(null));
+    }
+
+    public static String npeDeque() {
+        return run(() -> new ArrayDeque<>().containsAll(null));
+    }
+
+    public static String npePriority() {
+        return run(() -> new PriorityQueue<>().containsAll(null));
+    }
+
+    public static String npeTree() {
+        return run(() -> new TreeSet<>().containsAll(null));
+    }
+
+    public static String npeEmptyList() {
+        return run(() -> Collections.emptyList().containsAll(null));
+    }
+
+    public static String entryOtherHash() {
+        var m = map(new Named("b"), 2);
+        return run(() -> m.entrySet().contains(new AbstractMap.SimpleEntry<>(new Named("b"), 2)));
+    }
+
+    public static String entryStoredEquals() {
+        var m = map("a", new Named("v"));
+        return run(() -> m.entrySet().contains(new AbstractMap.SimpleEntry<>("a", "str")));
+    }
+
+    public static String freshKeysContainsAll() {
+        var k = new Fresh();
+        var m = map(k, 1);
+        return run(() -> m.keySet().containsAll(List.of(k)));
+    }
+
+    public static String unmodifiableShiftingKeys() {
+        var k = new Shifting();
+        var s = Collections.unmodifiableSet(map(k, 1).keySet());
+        return run(() -> s.contains(k));
+    }
+
+    public static String unmodifiableIdentitySet() {
+        Set<Named> b = Collections.newSetFromMap(new IdentityHashMap<>());
+        b.add(new Named("i"));
+        var s = Collections.unmodifiableSet(b);
+        return run(() -> s.contains(new Named("i")));
+    }
+
+    public static String concurrentValuesHoldItself() {
+        var m = new ConcurrentHashMap<String, Named>();
+        m.put("a", new Named("y"));
+        var v = new Named("z");
+        m.put("b", v);
+        return run(() -> m.values().contains(v));
+    }
+
+    public static String concurrentValuesEqualRecord() {
+        var m = new ConcurrentHashMap<String, List<String>>();
+        m.put("k", List.of("v"));
+        return run(() -> m.values().contains(new ArrayList<>(List.of("v"))));
+    }
+
+    public static String singletonKeyEqual() {
+        var m = Collections.singletonMap(List.of("a"), 1);
+        return run(() -> m.keySet().contains(new ArrayList<>(List.of("a"))));
+    }
+
+    public static String hashtableKeyEqual() {
+        var m = new Hashtable<UUID, Integer>();
+        m.put(new UUID(1, 2), 1);
+        return run(() -> m.keySet().contains(new UUID(1, 2)));
+    }
+
+    public static String equalsArray() {
+        var b = ints();
+        var s = b.reversed().subList(0, 2);
+        b.add(4);
+        return run(() -> s.equals(new int[0]));
+    }
+
+    public static String equalsStaleArrayList() {
+        var b = ints();
+        var s = b.reversed().subList(0, 2);
+        b.add(4);
+        return run(() -> s.equals(new ArrayList<>()));
+    }
+
+    public static String npeEntrySet() {
+        var u = Collections.unmodifiableMap(Map.of(1, 2));
+        return run(() -> u.entrySet().containsAll(null));
+    }
+
+    public static String emptyTreeObject() {
+        var s = Collections.unmodifiableSet(new TreeSet<Object>());
+        return run(() -> s.contains(new Object()));
+    }
+
+    public static String emptyTreeReplace() {
+        return run(() -> new TreeMap<Object, Object>().replace(new Object(), 1));
+    }
+
+    public static String emptyTreeComputeIfPresent() {
+        return run(() -> new TreeMap<Object, Object>().computeIfPresent(new Object(), (k, v) -> 1));
+    }
+
+    public static String emptyTreeContainsAll() {
+        return run(() -> new TreeSet<Object>().containsAll(List.of(new Object())));
+    }
+
+    public static String emptySkipListContains() {
+        return run(() -> new ConcurrentSkipListSet<Object>().contains(new Object()));
+    }
+
+    public static String queueOfOrderedKeySet() {
+        var m = new ConcurrentSkipListMap<String, Integer>(Comparator.reverseOrder());
+        m.put("a", 1);
+        m.put("c", 3);
+        return run(() -> new PriorityQueue<>(m.keySet()).peek());
+    }
+
+    public static String simpleEntryFreshValue() {
+        var k = new AbstractMap.SimpleEntry<>(1, new Fresh());
+        var s = new HashSet<Object>();
+        s.add(k);
+        return run(() -> s.contains(k));
+    }
+}
+"#;
+
+/// JDK 25's answers: each row is the result, the `hashCode` calls and what
+/// `equals` or a comparator logged.
+const ANSWERED: &[(&str, &str)] = &[
+    ("concurrentValuesEqualRecord", "true 0"),
+    ("concurrentValuesHoldItself", "true 0y"),
+    ("emptyTreeObject", "ClassCastException 0"),
+    ("emptyTreeReplace", "ClassCastException 0"),
+    ("emptyTreeComputeIfPresent", "ClassCastException 0"),
+    ("emptyTreeContainsAll", "ClassCastException 0"),
+    ("emptySkipListContains", "false 0"),
+    ("equalsArray", "false 0"),
+    ("equalsStaleArrayList", "ConcurrentModificationException 0"),
+    ("hashtableKeyEqual", "true 0"),
+    (
+        "npeEntrySet",
+        "NPE Cannot invoke \"java.util.Collection.iterator()\" because \"coll\" is null 0",
+    ),
+    ("singletonKeyEqual", "true 0"),
+    ("clearEmptyLinked", "ConcurrentModificationException 0"),
+    ("clearEmptyReversed", "ConcurrentModificationException 0"),
+    ("equalsNull", "false 0"),
+    ("equalsQueue", "false 0"),
+    ("equalsSet", "false 0"),
+    ("equalsStaleList", "ConcurrentModificationException 0"),
+    ("equalsString", "false 0"),
+    ("fixedSetReference", "true 1"),
+    ("freshSetReference", "false 1"),
+    ("identityValueOtherString", "false 0"),
+    ("linkedValuesHoldItself", "true 0z"),
+    ("namedTree", "true 0c"),
+    (
+        "npeArrayList",
+        "NPE Cannot invoke \"java.util.Collection.iterator()\" because \"c\" is null 0",
+    ),
+    (
+        "npeDeque",
+        "NPE Cannot invoke \"java.util.Collection.iterator()\" because \"c\" is null 0",
+    ),
+    (
+        "npeEmptyList",
+        "NPE Cannot invoke \"java.util.Collection.isEmpty()\" because \"c\" is null 0",
+    ),
+    (
+        "npeGetOne",
+        "NPE Cannot invoke \"Object.equals(Object)\" because \"o\" is null 0",
+    ),
+    (
+        "npeGetTwo",
+        "NPE Cannot invoke \"Object.hashCode()\" because \"pk\" is null 0",
+    ),
+    ("npeKeyTwo", "NPE null 0"),
+    (
+        "npeListAll",
+        "NPE Cannot invoke \"java.util.Collection.iterator()\" because \"c\" is null 0",
+    ),
+    (
+        "npeListOf",
+        "NPE Cannot read the array length because \"elements\" is null 0",
+    ),
+    (
+        "npeOfEntries",
+        "NPE Cannot read the array length because \"entries\" is null 0",
+    ),
+    (
+        "npePriority",
+        "NPE Cannot invoke \"java.util.Collection.iterator()\" because \"c\" is null 0",
+    ),
+    (
+        "npeSetTwo",
+        "NPE Cannot invoke \"Object.equals(Object)\" because \"o\" is null 0",
+    ),
+    (
+        "npeTree",
+        "NPE Cannot invoke \"java.util.Collection.iterator()\" because \"c\" is null 0",
+    ),
+    ("optionalKey", "false 1"),
+    ("unmodifiableTree", "false 0"),
+    ("unmodifiableValuesEqual", "true 0q"),
+    ("valuesHoldAllOfItself", "true 0yz"),
+    ("valuesHoldItself", "true 0yz"),
+];
+
+/// Rows the runtime does not answer: a hashed search it cannot run as Java
+/// does, an identity set behind a wrapper, and a queue of the `keySet()` of a map
+/// with its own comparator.
+const UNANSWERED: &[&str] = &[
+    "entryOtherHash",
+    "entryStoredEquals",
+    "freshKeysContainsAll",
+    "unmodifiableShiftingKeys",
+    "unmodifiableIdentitySet",
+    "simpleEntryFreshValue",
+    "queueOfOrderedKeySet",
+];
+
+#[test]
+fn lookups_hash_compare_and_throw_like_jdk_25() {
+    let fixture = Fixture::build("lookup-answers", &[("demo/Answers.java", ANSWERS)]);
+    let run = |method: &str| {
+        let mut host = fixture.jar.seed_host(StdHost::new());
+        let result = fixture.jar.invoke_method(
+            "demo/Answers",
+            method,
+            "()Ljava/lang/String;",
+            None,
+            &mut host,
+        );
+        (result, host.unknown_host_call_count())
+    };
+    for (method, expected) in ANSWERED {
+        let (result, counted) = run(method);
+        assert_eq!(counted, 0, "{method}");
+        assert!(
+            matches!(&result, Ok(Value::Ref(Some(text))) if text == expected),
+            "{method}: {result:?}, JDK 25: {expected}"
+        );
+    }
+    for method in UNANSWERED {
+        let (result, counted) = run(method);
+        assert!(counted > 0, "{method}: {result:?}");
+    }
 }

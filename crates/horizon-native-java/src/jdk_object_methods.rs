@@ -35,6 +35,7 @@ use crate::{Host, Runtime, Value};
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Member {
     Equals,
+    HashCode,
     CompareTo,
 }
 
@@ -42,6 +43,7 @@ impl Member {
     fn name(self) -> &'static str {
         match self {
             Member::Equals => "equals",
+            Member::HashCode => "hashCode",
             Member::CompareTo => "compareTo",
         }
     }
@@ -50,6 +52,7 @@ impl Member {
     fn letter(self) -> char {
         match self {
             Member::Equals => 'e',
+            Member::HashCode => 'h',
             Member::CompareTo => 'c',
         }
     }

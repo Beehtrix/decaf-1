@@ -15,8 +15,8 @@
 
 use std::collections::{BTreeMap, HashMap, HashSet, btree_map};
 
-use crate::Value;
-use std::cell::RefCell;
+use crate::{Value, collection_item_marker};
+use std::cell::{Cell, RefCell};
 
 #[derive(Clone, Debug, Default)]
 pub struct CollectionStore {
@@ -38,6 +38,22 @@ pub struct CollectionStore {
     /// automatically without any separate runtime side map.
     next_identity_run: u64,
     identity_epochs: HashMap<String, (u64, u64)>,
+    /// The lists someone is looking for reads of, innermost last, each with
+    /// whether one happened.
+    read_watches: Vec<(String, Cell<bool>)>,
+    /// The lists whose keys an index holds elsewhere (`value_keys.rs`).
+    indexed: HashMap<String, Indexed>,
+}
+
+/// What an index last saw of its list.
+#[derive(Clone, Debug)]
+struct Indexed {
+    /// The list's entry width: a map's 2, a set's 1.
+    step: usize,
+    len: usize,
+    /// Once the list has shrunk: the keys that were in it at every access
+    /// since. `None` while it has not.
+    stayed: Option<HashSet<String>>,
 }
 
 impl std::ops::Deref for CollectionStore {
@@ -57,6 +73,24 @@ impl CollectionStore {
         self.unknown_contents.get_mut().remove(marker);
         self.next += 1;
         let next = self.next;
+        // Seen before this access changes the list: what the last one left.
+        if !self.indexed.is_empty()
+            && let Some(indexed) = self.indexed.get_mut(marker)
+        {
+            let list = self.map.get(marker).map_or(&[][..], Vec::as_slice);
+            if list.len() < indexed.len {
+                let now = list
+                    .iter()
+                    .step_by(indexed.step)
+                    .map(collection_item_marker);
+                let mut now: HashSet<String> = now.collect();
+                if let Some(stayed) = &indexed.stayed {
+                    now.retain(|key| stayed.contains(key));
+                }
+                indexed.stayed = Some(now);
+            }
+            indexed.len = list.len();
+        }
         if !self.watched.is_empty() && self.watched.contains(marker) {
             self.watched_writes += 1;
         }
@@ -88,6 +122,7 @@ impl CollectionStore {
     /// The generation of `marker`'s list: it changes whenever the list may
     /// have (`0` for a marker never written).
     pub(crate) fn generation(&self, marker: &str) -> u64 {
+        self.note_read(marker);
         self.generations.get(marker).copied().unwrap_or(0)
     }
 
@@ -100,6 +135,7 @@ impl CollectionStore {
         self.bump(marker);
         self.capacities.remove(marker);
         self.identity_epochs.remove(marker);
+        self.indexed.remove(marker);
         self.map.remove(marker)
     }
 
@@ -150,6 +186,32 @@ impl CollectionStore {
         self.capacities.insert(marker, (capacity, vector));
     }
 
+    /// The list of `marker`. Shadows the map's `get`, so that a watch sees it.
+    pub(crate) fn get(&self, marker: &str) -> Option<&Vec<Value>> {
+        self.note_read(marker);
+        self.map.get(marker)
+    }
+
+    /// Look for reads of `marker`'s list, or of its generation, until
+    /// [`Self::unwatch_reads`].
+    pub(crate) fn watch_reads(&mut self, marker: &str) {
+        self.read_watches
+            .push((marker.to_owned(), Cell::new(false)));
+    }
+
+    /// End the innermost watch, and answer whether its list was read.
+    pub(crate) fn unwatch_reads(&mut self) -> bool {
+        self.read_watches.pop().is_some_and(|(_, read)| read.get())
+    }
+
+    fn note_read(&self, marker: &str) {
+        for (watched, read) in &self.read_watches {
+            if watched == marker {
+                read.set(true);
+            }
+        }
+    }
+
     pub(crate) fn get_mut(&mut self, marker: &str) -> Option<&mut Vec<Value>> {
         if self.map.contains_key(marker) {
             self.bump(marker);
@@ -160,6 +222,30 @@ impl CollectionStore {
     pub(crate) fn entry(&mut self, marker: String) -> btree_map::Entry<'_, String, Vec<Value>> {
         self.bump(&marker);
         self.map.entry(marker)
+    }
+
+    /// An index of `marker`'s keys, of entry width `step`, is in step with
+    /// the list now.
+    pub(crate) fn index_keys(&mut self, marker: &str, step: usize) {
+        let len = self.map.get(marker).map_or(0, Vec::len);
+        let indexed = Indexed {
+            step,
+            len,
+            stayed: None,
+        };
+        match self.indexed.get_mut(marker) {
+            Some(held) => *held = indexed,
+            None => {
+                self.indexed.insert(marker.to_owned(), indexed);
+            }
+        }
+    }
+
+    /// After a removal: the indexed keys that never left the list since
+    /// [`Self::index_keys`]. `None` when none was removed before the last
+    /// access.
+    pub(crate) fn stayed_keys(&mut self, marker: &str) -> Option<HashSet<String>> {
+        self.indexed.get_mut(marker)?.stayed.take()
     }
 
     /// Watch `marker`: a mutable access to it moves [`Self::watched_writes`].
@@ -186,6 +272,8 @@ impl CollectionStore {
         self.capacities
             .retain(|marker, _| self.map.contains_key(marker));
         self.identity_epochs
+            .retain(|marker, _| self.map.contains_key(marker));
+        self.indexed
             .retain(|marker, _| self.map.contains_key(marker));
     }
 }

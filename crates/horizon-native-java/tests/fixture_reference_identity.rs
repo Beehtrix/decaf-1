@@ -349,7 +349,12 @@ fn provable_identities_answer_as_java_25() {
     ] {
         let (value, unknown) = run(&jar, name);
         assert_eq!(value, text(expected), "{name}");
-        assert_eq!(unknown, Vec::<(String, usize)>::new(), "{name}");
+        // `new Integer` keeps no value here, so its constructor is counted (#720).
+        let counted: &[(String, usize)] = match name {
+            "sameReference" => &[("java/lang/Integer#<init>(I)V".to_owned(), 2)],
+            _ => &[],
+        };
+        assert_eq!(unknown, counted, "{name}");
     }
     // `Byte.valueOf` itself is not modelled (counted), but every comparison
     // in the method is answered as Java 25 does.

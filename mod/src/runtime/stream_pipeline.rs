@@ -184,6 +184,20 @@ pub(crate) fn builder_key(value: &Value) -> Option<&str> {
 /// any list a mod builds at load.
 const MAX_ELEMENTS: usize = 1 << 20;
 
+impl Stage {
+    /// The function the stage runs.
+    fn function(&self) -> Option<&Value> {
+        match self {
+            Self::Map(function, _)
+            | Self::Filter(function, _)
+            | Self::Peek(function, _)
+            | Self::FlatMap(function, _)
+            | Self::Sorted(function) => Some(function),
+            Self::Skip(_) | Self::Limit(_) | Self::Distinct | Self::Pass | Self::Widen(_) => None,
+        }
+    }
+}
+
 /// One intermediate stage.
 #[derive(Clone, Debug)]
 enum Stage {
@@ -334,9 +348,13 @@ struct ArraySource {
     from: usize,
 }
 
-/// A stream over a map view's copy: what the map was when it was made.
+/// A stream over a map view's copy, or over a skip list set: what the map (or
+/// the set) was when it was made.
 #[derive(Clone, Debug)]
 struct ViewOrigin {
+    /// The elements are a skip list set's, or the `keySet()` of a map that
+    /// keeps its keys sorted.
+    sorted_keys: bool,
     map: Value,
     stamp: crate::runtime::mod_count::ModStamp,
     entries: Vec<Value>,
@@ -388,9 +406,9 @@ pub(crate) struct Pipelines {
     /// `Stream.Builder`s: their elements, `None` once built.
     builders: BTreeMap<String, Option<Vec<Value>>>,
     next_builder: usize,
-    /// `Collector.of` collectors: supplier, accumulator, and the finisher
-    /// unless the collector is `IDENTITY_FINISH`.
-    collectors: BTreeMap<String, (Value, Value, Option<Value>)>,
+    /// `Collector.of` collectors: supplier, accumulator, the finisher unless
+    /// the collector is `IDENTITY_FINISH`, and the combiner.
+    collectors: BTreeMap<String, (Value, Value, Option<Value>, Value)>,
     drives: BTreeMap<u64, Drive>,
     next_drive: u64,
     /// Value-list sources over a fail-fast host collection.
@@ -905,12 +923,41 @@ impl<H: crate::runtime::Host> crate::runtime::Runtime<'_, H> {
         Ok(Some(crate::runtime::host_class::class_value("java/lang/String")))
     }
 
+    /// The class of the map a view was taken of, under any wrapper.
+    fn map_under(&self, map: &Value) -> Option<String> {
+        let marker = self.unwrap_collection_view_marker(map)?;
+        self.host_collection_class(&crate::runtime::jar_object::stored_value(&marker))
+    }
+
+    /// A parallel stream of a `ConcurrentHashMap`'s view meets the entries in
+    /// an order that follows how it was split: counted.
+    fn count_parallel_order(&mut self, r: &MethodRef, root: &str) -> Result<(), NativeError> {
+        let Some(origin) = self.pipelines.view_origins.get(root) else {
+            return Ok(());
+        };
+        if origin.entries.len() > 2
+            && matches!(
+                self.map_under(&origin.map).as_deref(),
+                Some("java/util/concurrent/ConcurrentHashMap" | "java/util/Properties")
+            )
+        {
+            self.host.unknown_operand_call(r)?;
+        }
+        Ok(())
+    }
+
     /// Mark a new stream parallel (`Collection.parallelStream()`).
-    pub(crate) fn mark_parallel_stream(&mut self, stream: &Value) {
+    pub(crate) fn mark_parallel_stream(
+        &mut self,
+        r: &MethodRef,
+        stream: &Value,
+    ) -> Result<(), NativeError> {
         if let Some(marker) = expect_ref(stream) {
             let root = self.root(marker);
+            self.count_parallel_order(r, &root)?;
             self.pipelines.parallel.insert(root);
         }
+        Ok(())
     }
 
     /// Mark a value-list source as `collection.stream()`: when the collection
@@ -938,11 +985,36 @@ impl<H: crate::runtime::Host> crate::runtime::Runtime<'_, H> {
         // map, which the copy cannot; a write to the map before the
         // traversal ends is counted.
         if let Some(map) = self.host.view_copy_source(source) {
+            let sorted = crate::runtime::jar_object::stored_value(&self.behind_unmodifiable(&map));
             let map = crate::runtime::jar_object::stored_value(&map);
+            // A `WeakHashMap`'s spliterators walk its bins the other way than
+            // its iterators.
+            if self.map_under(&map).as_deref() == Some("java/util/WeakHashMap")
+                && let Ok(Some(order)) = self.walked_forwards(&map)
+                && let Some(entry) = self.streams.get_mut(marker)
+                && entry.values.len() == order.len()
+            {
+                entry.values = order.iter().map(|at| entry.values[*at].clone()).collect();
+            }
             let origin = ViewOrigin {
+                sorted_keys: self.host.view_copy_kind(source).as_deref() == Some("keySet")
+                    && self.is_sorted_collection(&sorted),
                 stamp: self.capture_mod_count(&map),
                 entries: crate::runtime::runtime_collection_values(self.host, &map).unwrap_or_default(),
                 map,
+            };
+            self.pipelines.view_origins.insert(marker.clone(), origin);
+            return;
+        }
+        // A skip list set's elements are read as the traversal goes: a write
+        // before it ends is counted, as for a view.
+        if self.is_skip_list(collection) {
+            let origin = ViewOrigin {
+                sorted_keys: true,
+                stamp: self.capture_mod_count(collection),
+                entries: crate::runtime::runtime_collection_values(self.host, collection)
+                    .unwrap_or_default(),
+                map: collection.clone(),
             };
             self.pipelines.view_origins.insert(marker.clone(), origin);
             return;
@@ -972,6 +1044,71 @@ impl<H: crate::runtime::Host> crate::runtime::Runtime<'_, H> {
         }
     }
 
+    /// What a holder of the live stream `marker` can get at: the functions its
+    /// stages run, what its source reads, and the elements themselves. An array
+    /// source hands out elements, never the array, so only those are visited.
+    pub(crate) fn stream_reachable(&self, marker: &str, visit: &mut dyn FnMut(&Value)) {
+        let mut at = marker;
+        while let Some(link) = self.pipelines.links.get(at) {
+            if let Some(function) = link.stage.function() {
+                visit(function);
+            }
+            at = &link.upstream;
+        }
+        for origin in self.pipelines.source_origins(at).into_iter().flatten() {
+            visit(&origin);
+        }
+        if let Some(data) = self
+            .pipelines
+            .arrays
+            .get(at)
+            .and_then(|source| crate::runtime::host_array::array_key(&source.array))
+            .and_then(|key| self.arrays.get(key))
+        {
+            data.references().iter().for_each(&mut *visit);
+        }
+        if let Some(entry) = self.streams.get(at) {
+            entry.values.iter().for_each(visit);
+        }
+    }
+
+    /// What a holder of a `Stream.Builder`, a `Collector.of` collector or a
+    /// `Stream.iterator()` can get at through it.
+    pub(crate) fn stream_handle_reachable(&self, value: &Value, visit: &mut dyn FnMut(&Value)) {
+        if let Some(key) = builder_key(value) {
+            if let Some(Some(elements)) = self.pipelines.builders.get(key) {
+                elements.iter().for_each(visit);
+            }
+        } else if let Some(key) = collector_key(value) {
+            if let Some((supplier, accumulator, finisher, combiner)) =
+                self.pipelines.collectors.get(key)
+            {
+                [supplier, accumulator, combiner]
+                    .into_iter()
+                    .chain(finisher)
+                    .for_each(visit);
+            }
+        } else if let Value::Host(handle) = value
+            && handle.kind() == HostKind::StreamIterator
+            && let Some(iterator) = self.pipelines.iterators.get(handle.key())
+        {
+            let (source, drive) = iterator.held(visit);
+            self.stream_reachable(source, visit);
+            if let Some(drive) = self.pipelines.drives.get(&drive) {
+                drive
+                    .stages
+                    .iter()
+                    .filter_map(Stage::function)
+                    .for_each(visit);
+            }
+        }
+    }
+
+    /// The array live source `root` reads, if it reads one.
+    pub(crate) fn array_source_of(&self, root: &str) -> Option<&Value> {
+        self.pipelines.arrays.get(root).map(|source| &source.array)
+    }
+
     /// Mark a value-list source as the elements of `array` from `from`
     /// (`Arrays.stream(array[, from, to])`, `Stream.of(array)`).
     pub(crate) fn mark_array_source(&mut self, stream: &Value, array: &Value, from: usize) {
@@ -996,7 +1133,7 @@ impl<H: crate::runtime::Host> crate::runtime::Runtime<'_, H> {
         let Some(source) = self.pipelines.arrays.get(marker) else {
             return Ok(None);
         };
-        let data = self.array_data(&source.array)?.values();
+        let data = self.array(&source.array)?;
         Ok(data
             .get(source.from..source.from + len)
             .map(<[Value]>::to_vec))
@@ -1012,7 +1149,14 @@ impl<H: crate::runtime::Host> crate::runtime::Runtime<'_, H> {
         let Some(source) = self.pipelines.arrays.get(marker) else {
             return Ok(None);
         };
-        Ok(self.array_data(&source.array)?.load(source.from + index))
+        let data = self.array_data(&source.array)?;
+        let index = source.from + index;
+        match data.tainted_by() {
+            Some(call) if data.possibly_changed(index) => {
+                Err(NativeError::UnknownValueUsed { call: call.clone() })
+            }
+            _ => Ok(data.load(index)),
+        }
     }
 
     /// The host collection's elements now.
@@ -1364,6 +1508,7 @@ impl<H: crate::runtime::Host> crate::runtime::Runtime<'_, H> {
                 // and answers the same stream.
                 let root = self.root(&stream);
                 if r.name == "parallel" {
+                    self.count_parallel_order(r, &root)?;
                     self.pipelines.parallel.insert(root);
                 } else {
                     self.pipelines.parallel.remove(&root);
@@ -1470,7 +1615,7 @@ impl<H: crate::runtime::Host> crate::runtime::Runtime<'_, H> {
                     });
                     if sorts
                         && (array == Value::Ref(None)
-                            || self.array(&array).map(|a| a.len() as i64).ok() != Some(size))
+                            || self.array_data(&array).map(|a| a.len() as i64).ok() != Some(size))
                     {
                         return self.host.unknown_operand_call(r).map(Some);
                     }
@@ -1484,7 +1629,7 @@ impl<H: crate::runtime::Host> crate::runtime::Runtime<'_, H> {
                             frame: None,
                         });
                     }
-                    let length = self.array(&array)?.len();
+                    let length = self.array_data(&array)?.len();
                     if length as i64 != size {
                         return Err(illegal_state(Some(&format!(
                             "Begin size {size} is not equal to fixed size {length}"
@@ -1587,7 +1732,7 @@ impl<H: crate::runtime::Host> crate::runtime::Runtime<'_, H> {
             // `Collectors.toMap` collector: its key and value functions per
             // element. Both interleave with the stages.
             ("collect", "(Ljava/util/stream/Collector;)Ljava/lang/Object;") => {
-                if let Some((supplier, accumulator, finisher)) = collector_key(&arg(0))
+                if let Some((supplier, accumulator, finisher, _)) = collector_key(&arg(0))
                     .and_then(|key| self.pipelines.collectors.get(key))
                     .cloned()
                 {
@@ -1739,7 +1884,7 @@ impl<H: crate::runtime::Host> crate::runtime::Runtime<'_, H> {
         let Some(class) = crate::runtime::host_array::exact_class(&array).map(str::to_owned) else {
             return self.host.unknown_operand_call(r);
         };
-        if self.array(&array)?.len() < values.len() {
+        if self.array_data(&array)?.len() < values.len() {
             return Err(NativeError::UncaughtException {
                 class: "java/lang/IndexOutOfBoundsException".into(),
                 message: Some("does not fit".into()),
@@ -2242,15 +2387,24 @@ impl<H: crate::runtime::Host> crate::runtime::Runtime<'_, H> {
         Ok(())
     }
 
+    /// The skip list set a source streams, or the map whose `keySet()` it
+    /// does, when that keeps its keys sorted.
+    fn sorted_key_set(&self, marker: &str) -> Option<&Value> {
+        let origin = self.pipelines.view_origins.get(marker)?;
+        origin.sorted_keys.then_some(&origin.map)
+    }
+
     /// Whether a source's spliterator reports `DISTINCT`: a host set's.
     fn source_distinct(&self, source: &Source) -> bool {
         match source {
-            Source::Values(marker) => self.pipelines.origins.get(marker).is_some_and(|origin| {
-                matches!(
-                    origin.class.as_str(),
-                    "java/util/HashSet" | "java/util/LinkedHashSet" | "java/util/TreeSet"
-                )
-            }),
+            Source::Values(marker) => {
+                self.pipelines.origins.get(marker).is_some_and(|origin| {
+                    matches!(
+                        origin.class.as_str(),
+                        "java/util/HashSet" | "java/util/LinkedHashSet"
+                    ) || crate::runtime::tree_map::is_sorted_set(&origin.class)
+                }) || self.sorted_key_set(marker).is_some()
+            }
             Source::Concat(..) => false,
             Source::Spliterator(spliterator) => {
                 self.spliterator_flags(spliterator) & crate::runtime::jdk_spliterators::DISTINCT != 0
@@ -2259,15 +2413,19 @@ impl<H: crate::runtime::Host> crate::runtime::Runtime<'_, H> {
     }
 
     /// Whether a source's spliterator reports `SORTED` as the stream's flag:
-    /// a `TreeSet`'s in natural order (`StreamOpFlag.fromCharacteristics`
+    /// a sorted set's in natural order (`StreamOpFlag.fromCharacteristics`
     /// drops `SORTED` when `getComparator()` is not null).
     fn source_sorted(&self, source: &Source) -> bool {
         match source {
-            Source::Values(marker) => self.pipelines.origins.get(marker).is_some_and(|origin| {
-                origin.class == "java/util/TreeSet"
-                    && expect_ref(&origin.collection)
-                        .is_some_and(|set| self.host.collection_comparator(set).is_none())
-            }),
+            Source::Values(marker) => self
+                .pipelines
+                .origins
+                .get(marker)
+                .filter(|origin| crate::runtime::tree_map::is_sorted_set(&origin.class))
+                .map(|origin| &origin.collection)
+                .or_else(|| self.sorted_key_set(marker))
+                .and_then(expect_ref)
+                .is_some_and(|sorted| self.host.collection_comparator(sorted).is_none()),
             Source::Concat(..) => false,
             Source::Spliterator(spliterator) => {
                 self.spliterator_flags(spliterator) & crate::runtime::jdk_spliterators::SORTED != 0
@@ -2671,12 +2829,12 @@ impl<H: crate::runtime::Host> crate::runtime::Runtime<'_, H> {
         if r.owner != "java/util/stream/Collector" || r.name != "of" {
             return Ok(None);
         }
-        let (supplier, accumulator, finisher, characteristics) = match args {
+        let (supplier, accumulator, combiner, finisher, characteristics) = match args {
             [supplier, accumulator, combiner, characteristics] => {
                 if *combiner == Value::Ref(None) {
                     return Err(npe());
                 }
-                (supplier, accumulator, None, characteristics)
+                (supplier, accumulator, combiner, None, characteristics)
             }
             [supplier, accumulator, combiner, finisher, characteristics] => {
                 if *combiner == Value::Ref(None) || *finisher == Value::Ref(None) {
@@ -2685,6 +2843,7 @@ impl<H: crate::runtime::Host> crate::runtime::Runtime<'_, H> {
                 (
                     supplier,
                     accumulator,
+                    combiner,
                     Some(finisher.clone()),
                     characteristics,
                 )
@@ -2713,6 +2872,7 @@ impl<H: crate::runtime::Host> crate::runtime::Runtime<'_, H> {
                 supplier.clone(),
                 accumulator.clone(),
                 finisher.filter(|_| !identity),
+                combiner.clone(),
             ),
         );
         Ok(Some(Value::Host(HostRef::new(HostKind::Collector, key))))

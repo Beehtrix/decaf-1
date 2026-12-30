@@ -303,6 +303,22 @@ fn malformed(what: &str) -> NativeError {
     NativeError::Metadata(format!("malformed method handle: {what}"))
 }
 
+const METAFACTORY: &str = "(Ljava/lang/invoke/MethodHandles$Lookup;Ljava/lang/String;\
+    Ljava/lang/invoke/MethodType;Ljava/lang/invoke/MethodType;Ljava/lang/invoke/MethodHandle;\
+    Ljava/lang/invoke/MethodType;)Ljava/lang/invoke/CallSite;";
+
+/// Each primitive's descriptor, and its wrapper's.
+const WRAPPERS: &[(&str, &str)] = &[
+    ("Z", "Ljava/lang/Boolean;"),
+    ("B", "Ljava/lang/Byte;"),
+    ("C", "Ljava/lang/Character;"),
+    ("S", "Ljava/lang/Short;"),
+    ("I", "Ljava/lang/Integer;"),
+    ("J", "Ljava/lang/Long;"),
+    ("F", "Ljava/lang/Float;"),
+    ("D", "Ljava/lang/Double;"),
+];
+
 impl Handle {
     /// The handle's `MethodType`, as a method descriptor.
     fn descriptor(&self) -> Result<String, NativeError> {
@@ -522,6 +538,38 @@ fn handle_json(value: &Value, kind: HostKind) -> Option<&str> {
 fn parse_handle(json: &str) -> Result<Handle, NativeError> {
     let json: Json = serde_json::from_str(json).map_err(|error| malformed(&error.to_string()))?;
     Handle::from_json(&json, 0)
+}
+
+/// The values the handle `json` was bound to (`bindTo`, `insertArguments`),
+/// in any of its parts: what a holder of the handle can get at. `None` for a
+/// handle that cannot be read.
+pub(super) fn bound_values(json: &str) -> Option<Vec<Value>> {
+    let mut values = Vec::new();
+    let mut pending = vec![parse_handle(json).ok()?];
+    while let Some(handle) = pending.pop() {
+        match handle {
+            Handle::Insert {
+                target,
+                values: bound,
+                ..
+            } => {
+                values.extend(bound);
+                pending.push(*target);
+            }
+            Handle::Drop { target, .. }
+            | Handle::AsType { target, .. }
+            | Handle::LambdaFactory {
+                implementation: target,
+                ..
+            } => pending.push(*target),
+            Handle::FilterReturn { target, filter } => pending.extend([*target, *filter]),
+            Handle::Catch {
+                target, handler, ..
+            } => pending.extend([*target, *handler]),
+            Handle::Direct { .. } | Handle::Invoker { .. } => {}
+        }
+    }
+    Some(values)
 }
 
 /// A direct handle on a member, for `jdk_reflect_proxy.rs`'s `unreflect`,
@@ -919,6 +967,26 @@ impl<H: Host> Runtime<'_, H> {
         let Some(implementation) = self.handle_arg(args, 4)? else {
             return Ok(None);
         };
+        let types = [3, 5].map(|at| args.get(at).and_then(method_type_of));
+        let interface = return_desc(&factory)
+            .strip_prefix('L')
+            .and_then(|name| name.strip_suffix(';'));
+        match interface {
+            Some(interface)
+                if self.lambda_links(&factory, &types, &implementation.descriptor()?) =>
+            {
+                // The class made for the lambda is initialized, and so its interface.
+                self.initialize_lambda_interfaces(interface)?;
+            }
+            // Java throws a `LambdaConversionException` and initializes nothing.
+            _ => {
+                self.host.unknown_operand_call(&MethodRef {
+                    owner: "java/lang/invoke/LambdaMetafactory".to_owned(),
+                    name: "metafactory".to_owned(),
+                    descriptor: METAFACTORY.to_owned(),
+                })?;
+            }
+        }
         let target = Handle::LambdaFactory {
             descriptor: factory,
             implementation: Box::new(implementation),
@@ -929,6 +997,80 @@ impl<H: Host> Runtime<'_, H> {
             HostKind::CallSite,
             target.to_json().to_string(),
         ))))
+    }
+
+    /// Whether `metafactory` accepts these types: `factory` makes an interface from what
+    /// `implementation` takes first, and the method types `[erased, instantiated]` fit
+    /// the rest of it. A class nobody knows is taken to fit.
+    fn lambda_links(
+        &self,
+        factory: &str,
+        types: &[Option<String>; 2],
+        implementation: &str,
+    ) -> bool {
+        let [Some(erased), Some(instantiated)] = types else {
+            return true;
+        };
+        let interface = class_marker(return_desc(factory));
+        let mut given = descriptor_arguments(factory);
+        let captured = given.len();
+        given.extend(descriptor_arguments(instantiated));
+        let taken = descriptor_arguments(implementation);
+        let (made, wanted) = (return_desc(implementation), return_desc(instantiated));
+        self.class_is_interface(&interface) != Some(false)
+            && descriptor_arguments(erased).len() == given.len() - captured
+            && given.len() == taken.len()
+            && given
+                .iter()
+                .zip(&taken)
+                .enumerate()
+                .all(|(at, (from, to))| {
+                    // A captured value is passed on as it is.
+                    (at >= captured || is_primitive(from) == is_primitive(to))
+                        && (at >= captured || !is_primitive(from) || from == to)
+                        && self.lambda_value_fits(from, to)
+                })
+            && (wanted == "V" || made != "V" && self.lambda_value_fits(made, wanted))
+    }
+
+    /// Whether a lambda can pass a value of the type `from` where `to` is taken: by
+    /// widening, boxing or unboxing, or as a subtype.
+    fn lambda_value_fits(&self, from: &str, to: &str) -> bool {
+        const WIDENINGS: &[(&str, &str)] = &[
+            ("B", "SIJFD"),
+            ("S", "IJFD"),
+            ("C", "IJFD"),
+            ("I", "JFD"),
+            ("J", "FD"),
+            ("F", "D"),
+        ];
+        let widens = |from: &str, to: &str| {
+            from == to
+                || WIDENINGS
+                    .iter()
+                    .any(|(narrow, wide)| *narrow == from && wide.contains(to))
+        };
+        let subtype = |from: &str, to: &str| {
+            !matches!(
+                self.class_assignable(&class_marker(to), &class_marker(from), 0),
+                Assignable::Known(false)
+            )
+        };
+        let wrapper = |primitive: &str| {
+            WRAPPERS
+                .iter()
+                .find_map(|(of, class)| (*of == primitive).then_some(*class))
+        };
+        match (is_primitive(from), is_primitive(to)) {
+            (true, true) => widens(from, to),
+            (true, false) => wrapper(from).is_some_and(|class| subtype(class, to)),
+            (false, true) => match WRAPPERS.iter().find(|(_, class)| *class == from) {
+                Some((held, _)) => widens(held, to),
+                // `Object` and `Number` are cast to the wrapper.
+                None => wrapper(to).is_some_and(|class| subtype(class, from)),
+            },
+            (false, false) => subtype(from, to),
+        }
     }
 
     fn method_type_call(

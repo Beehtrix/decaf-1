@@ -166,7 +166,7 @@ impl<H: Host> Runtime<'_, H> {
                 | "([D)Z",
             ) => {
                 let array = arg(0)?;
-                let empty = is_null(&array) || self.array(&array)?.is_empty();
+                let empty = is_null(&array) || self.array_data(&array)?.len() == 0;
                 Value::Int(i32::from(empty))
             }
             _ => return Ok(None),

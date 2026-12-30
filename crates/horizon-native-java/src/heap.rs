@@ -777,7 +777,10 @@ impl StdHost {
         self.item_lores.retain(|key, _| keep(key));
         self.item_required_features.retain(|key, _| keep(key));
         self.mod_stamps.retain(|key, _| keep(key));
+        self.queue_capacities.retain(|key, _| keep(key));
+        self.peak_sizes.retain(|key, _| keep(key));
         self.uncertain_collections.retain(|key| keep(key));
+        self.unknown_contents.retain(|key, _| keep(key));
         self.deque_layouts.retain(|key, _| keep(key));
         self.empty_collections.retain(|key| keep(key));
         self.ranged_attributes.retain(|key, _| keep(key));
@@ -1086,8 +1089,8 @@ fn heap_bytes(heap: &JavaHeap, host: &StdHost) -> usize {
             // A `byte[]` takes a byte per element (`array_data.rs`); a reference array its values.
             heap.arrays.iter().map(|(key, array)| {
                 key.len()
-                    + match array.bytes() {
-                        Some(bytes) => bytes.len(),
+                    + match array.byte_len() {
+                        Some(length) => length,
                         None => values(array.references()),
                     }
             }),
@@ -2063,7 +2066,8 @@ pub(crate) fn collect(heap: &mut JavaHeap, host: &mut StdHost, extra: &[String])
                 }
             }
             if src & SRC_COLLECTIONS != 0
-                && let Some(elements) = host.mutable_collections.get(marker)
+                // The map's own `get`: tracing is not a read the program makes.
+                && let Some(elements) = (*host.mutable_collections).get(marker)
             {
                 for value in elements {
                     trace_value(value);
@@ -3331,7 +3335,10 @@ mod tests {
             "enumerations",
             "iterator_guards",
             "mod_stamps",
+            "queue_capacities",
+            "peak_sizes",
             "uncertain_collections",
+            "unknown_contents",
             "sub_lists",
             "sub_list_class_names",
             "detached_sub_lists",
@@ -3386,6 +3393,8 @@ mod tests {
             "entrypoint_declarations_run",
             "next_unmodifiable_collection",
             "next_reversed_view",
+            // The receiver of a `sort` in flight, compared and never followed.
+            "view_sort",
             "next_ranged_attribute",
             "next_voxel_shape",
             "next_shape_extraction",
@@ -3402,6 +3411,8 @@ mod tests {
             "resource_generation",
             "pending_container_clamp",
             "resource_marks",
+            // How often a resource stream was opened again: the names `resource_streams` holds.
+            "resource_openings",
             "classes",
             "linked_classes",
             "game_block_classes",
@@ -3439,7 +3450,6 @@ mod tests {
             "incoming_payloads",
             "level_resources",
             "holder_binding",
-            "charset_decoders",
             "persistent_initialized_classes",
             "initialized_game_mixins",
             "dfu_codec_nodes",

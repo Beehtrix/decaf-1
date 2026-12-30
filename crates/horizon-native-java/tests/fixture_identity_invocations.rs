@@ -3,7 +3,7 @@
 //! `@ModifyArg` / `@ModifyVariable` reference swaps) is counted instead of guessed.
 #[path = "support/javac_fixture.rs"]
 mod javac_fixture;
-use horizon_native_java::{MethodRef, StdHost, Value};
+use horizon_native_java::{MethodRef, NativeError, StdHost, Value};
 use javac_fixture::Fixture;
 
 const PROBE: &str = include_str!("fixtures/adversarial_identity/Probe.java");
@@ -633,7 +633,22 @@ public final class Probe {
     );
 
     let mut host = fixture.jar.seed_host(StdHost::new());
-    let _ = fixture.text_on(&mut host, "reflectAddThenDerived");
+    // The counted `forEachRemaining` runs `x -> n[0]++` in Java (the row
+    // answers "true:2:2"), so `n[0]` is an element it wrote: reading it is
+    // refused instead of answering 0.
+    let result = fixture.jar.invoke_method_with_args(
+        "demo/Probe",
+        "reflectAddThenDerived",
+        "()Ljava/lang/String;",
+        None,
+        &[],
+        &mut host,
+    );
+    assert!(
+        matches!(&result, Err(NativeError::UnknownValueUsed { call })
+            if call.owner == "java/lang/reflect/Array" && call.name == "getInt"),
+        "{result:?}"
+    );
     let calls = host.unknown_host_calls();
     for expected in [
         "java/lang/reflect/Method#invoke(Ljava/lang/Object;[Ljava/lang/Object;)Ljava/lang/Object;",

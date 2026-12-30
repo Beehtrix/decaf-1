@@ -55,9 +55,9 @@
 //!   (`BigDecimal`, `AtomicInteger`...);
 //! * a `LazilyParsedNumber` whose text is not a JSON number, when it would
 //!   need `BigDecimal`'s parser;
-//! * `Gson.toJson` of a tree holding a non-finite number: the `Gson`'s
-//!   strictness, which decides between writing `NaN` and throwing, is not
-//!   recorded by the builder model.
+//! * `Gson.toJson` of a tree holding a non-finite number, unless the call is
+//!   known to be `LENIENT` (only one into a `JsonWriter` can be): the strictness
+//!   decides between writing `NaN` and throwing.
 //!
 //! Named departure: a `ClassCastException` from `getAsJsonObject(String)`
 //! and its siblings carries `class A cannot be cast to class B` without the
@@ -152,6 +152,28 @@ enum Kind {
 /// (`SUPERTYPES`) it therefore knows.
 pub(crate) fn is_tree(value: &Value) -> bool {
     value_kind(value).is_some()
+}
+
+/// Whether `value` is a `JsonObject`, `JsonArray`, `JsonPrimitive` or `JsonNull`
+/// this model built: the four classes `Gson.toJson(JsonElement)` can be handed.
+pub(crate) fn is_json_element(value: &Value) -> bool {
+    matches!(
+        value_kind(value),
+        Some(Kind::Object | Kind::Array | Kind::Primitive | Kind::Null)
+    )
+}
+
+/// Whether `value` is a tree element that holds no other element.
+pub(crate) fn is_scalar_element(value: &Value) -> bool {
+    matches!(
+        value_kind(value),
+        Some(Kind::Primitive | Kind::Lazy | Kind::Null)
+    )
+}
+
+/// Whether `value` is the `JsonNull` this model built.
+pub(crate) fn is_json_null(value: &Value) -> bool {
+    value_kind(value) == Some(Kind::Null)
 }
 
 fn kind_of(marker: &str) -> Option<Kind> {
@@ -694,8 +716,8 @@ fn check_number(number: &Num, lenient: bool) -> NumberCheck {
         return NumberCheck::Write(text);
     }
     if matches!(text.as_str(), "-Infinity" | "Infinity" | "NaN") {
-        // Only a writer that is not `LENIENT` throws; a `Gson`'s strictness
-        // is not recorded, so its write is counted.
+        // Only a writer that is not `LENIENT` throws; a write not known to
+        // be `LENIENT` is counted.
         return if lenient {
             NumberCheck::Write(text)
         } else {
@@ -1959,7 +1981,9 @@ impl<H: Host> Runtime<'_, H> {
     }
 
     /// `Gson.toJson` text for a tree element: `None` when `value` is not one,
-    /// `Some(None)` when the text cannot be known exactly.
+    /// `Some(None)` when the text cannot be known exactly (a number whose text depends on
+    /// a strictness this model does not throw for) or, for a `JsonNull` inside a document, when
+    /// the enclosing writer has to decide (`gson_tree::is_json_null` tells them apart).
     pub(crate) fn gson_tree_json(
         &mut self,
         value: &Value,

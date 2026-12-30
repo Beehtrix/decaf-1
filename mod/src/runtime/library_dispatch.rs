@@ -937,13 +937,28 @@ impl<H: Host> Runtime<'_, H> {
         }
     }
 
+    /// The key and value a `new SimpleEntry`/`SimpleImmutableEntry` holds.
+    pub(crate) fn simple_entry_parts(&self, value: &Value) -> Option<(Value, Value)> {
+        let marker = crate::runtime::jar_object::instance_key(value)?;
+        let class = crate::runtime::jar_object::marker_class(marker)?;
+        if class != host_map_entry::SIMPLE_ENTRY && class != host_map_entry::SIMPLE_IMMUTABLE_ENTRY
+        {
+            return None;
+        }
+        let part = |name: &str| {
+            let field = format!("{marker}|{class}#{name}Ljava/lang/Object;");
+            self.fields.get(&field).cloned().unwrap_or(Value::Ref(None))
+        };
+        Some((part("key"), part("value")))
+    }
+
     /// `AbstractMap.SimpleEntry` and `SimpleImmutableEntry`, the entries
     /// library code builds itself (DazzleConf's `mapEntryOf`). The key and
     /// value live in the object's own `key`/`value` fields; `getKey`,
     /// `getValue`, `setValue` (the immutable one throws) and `toString`
     /// answer from them. A call typed as `Map.Entry` on one reaches here too,
     /// before the host's entry model (`host_map_entry.rs`) counts the object.
-    fn invoke_simple_entry(
+    pub(crate) fn invoke_simple_entry(
         &mut self,
         r: &MethodRef,
         receiver: Option<&Value>,
@@ -1128,6 +1143,90 @@ impl<H: Host> Runtime<'_, H> {
         Ok(None)
     }
 
+    /// The entries a fastutil map constructor is given. A source map is copied
+    /// as `putAll` copies it, so the copy answers as a map filled that way
+    /// does. Counted: arrays that hold anything, a source that is not a map the
+    /// host holds, and a copy that would answer differently: from a sorted map
+    /// (its comparator goes with it, even when it is empty, unless it is a
+    /// `TreeMap` known to have none), into a `Reference`
+    /// map (it compares by identity) or into a subclass, whose own `put` Java
+    /// would call.
+    fn fill_fastutil_map(
+        &mut self,
+        r: &MethodRef,
+        receiver: &Value,
+        args: &[Value],
+    ) -> Result<(), NativeError> {
+        let parameters = descriptor_arguments(&r.descriptor);
+        let (Some(first), Some(source)) = (parameters.first(), args.first()) else {
+            return Ok(());
+        };
+        if first.starts_with('[') {
+            let source = self.materialize_host_array(source.clone());
+            // `ArrayMap(keys, values, size)` may use none of the arrays.
+            let unused = matches!(args.get(2), Some(Value::Int(0)))
+                || self
+                    .owned_array(&source)
+                    .is_some_and(|keys| keys.is_empty());
+            if !unused {
+                self.count_and_continue(r)?;
+            }
+            return Ok(());
+        }
+        if !first.ends_with("Map;") {
+            return Ok(());
+        }
+        let is_map = self.host_collection_kind(source)
+            == Some(crate::runtime::object_methods::CollectionKind::Map)
+            || crate::runtime::expect_ref(source)
+                .and_then(|marker| crate::runtime::jar_object::marker_class(marker))
+                .and_then(fastutil_kind)
+                == Some("map")
+                && self.host.holds_collection(source);
+        // So does the comparator of a sorted source.
+        let comparator = first.ends_with("SortedMap;") && !self.is_naturally_ordered_map(source);
+        // Otherwise there is nothing to copy from an empty source. A jar's own
+        // map may fill itself as it is read, so only a library one is trusted
+        // to be as empty as the host holds it.
+        let library_source = crate::runtime::expect_ref(source)
+            .and_then(|marker| crate::runtime::jar_object::marker_class(marker))
+            .is_some_and(|class| class.starts_with("java/") || class.starts_with("it/unimi/"));
+        if is_map
+            && library_source
+            && !comparator
+            && !self.collection_uncertain(source)
+            && self.collection_elements(source)?.is_empty()
+        {
+            return Ok(());
+        }
+        let own_class = crate::runtime::expect_ref(receiver)
+            .and_then(|marker| crate::runtime::jar_object::marker_class(marker))
+            == Some(r.owner.as_str());
+        // A load factor may follow the map.
+        if !is_map
+            || !own_class
+            || first.ends_with("SortedMap;")
+            || r.owner.contains("Reference")
+            || parameters[1..].iter().any(|parameter| *parameter != "F")
+        {
+            self.count_and_continue(r)?;
+            return Ok(());
+        }
+        let put_all = MethodRef {
+            owner: "java/util/Map".into(),
+            name: "putAll".into(),
+            descriptor: "(Ljava/util/Map;)V".into(),
+        };
+        let mut call = [source.clone()];
+        if self
+            .invoke_collection_dispatch(&put_all, 0xb9, Some(receiver), &mut call, &[], "", "")?
+            .is_none()
+        {
+            self.host.invoke_instance(&put_all, receiver, &call)?;
+        }
+        Ok(())
+    }
+
     /// A fastutil collection's primitive overloads, answered through the
     /// `java.util` method they specialise.
     ///
@@ -1159,6 +1258,20 @@ impl<H: Host> Runtime<'_, H> {
                     &receiver,
                     r.owner == LINKED_OBJECT2BOOLEAN_MAP && r.descriptor == "()V",
                 );
+            }
+            // A comparator or a hash strategy stays with the collection, however
+            // few entries it is given, and neither is modelled. A `null`
+            // comparator is natural order.
+            let keeps = descriptor_arguments(&r.descriptor).iter().zip(args).any(
+                |(parameter, argument)| {
+                    (parameter.ends_with("Comparator;") || parameter.ends_with("Strategy;"))
+                        && *argument != Value::Ref(None)
+                },
+            );
+            if keeps {
+                self.count_and_continue(r)?;
+            } else if kind == "map" {
+                self.fill_fastutil_map(r, &receiver, args)?;
             }
             return Ok(Some(Value::Void));
         }
@@ -1804,6 +1917,13 @@ impl<H: Host> Runtime<'_, H> {
                 return Ok(None);
             }
             let wrapped = args.first().cloned().unwrap_or(Value::Ref(None));
+            // A raw read of a file stream a filter was built over is not the filter's next
+            // byte in Java (the filter buffers), so such a read is counted (`io_read_guard`).
+            if let Some(inner) = expect_ref(&wrapped)
+                && crate::runtime::jar_object::key_class(inner) == Some("java/io/FileInputStream")
+            {
+                self.io_mem.wrap_input(inner);
+            }
             // The JVM's field is `FilterInputStream.in`; a subclass's own
             // `getfield in` resolves under its own name here, so both keys
             // hold the stream.
@@ -1910,7 +2030,10 @@ impl<H: Host> Runtime<'_, H> {
             let Some(array) = args.first().cloned() else {
                 return Ok(None);
             };
-            let Some(length) = self.owned_array(&array).map(|values| values.len()) else {
+            let Ok(length) = self
+                .array_data(&array)
+                .map(crate::runtime::array_data::ArrayData::len)
+            else {
                 return Ok(None);
             };
             let (offset, count) = match r.descriptor.as_str() {
@@ -1934,6 +2057,14 @@ impl<H: Host> Runtime<'_, H> {
         // What the stream yields next: the array-backed stream's slice, or the
         // host resource stream's bytes.
         let array_stream = self.fields.get(&field("buf", "[B")).cloned();
+        // The stream reads its array live: what an opaque callee may have
+        // written in it is not known (`tainted_arrays.rs`).
+        if let Some(array) = &array_stream
+            && (r.name.starts_with("read") || r.name == "transferTo")
+            && self.holds_unknown_elements(array)
+        {
+            return self.host.refused_call(r).map(Some);
+        }
         let take = |this: &mut Self, limit: Option<usize>| -> Option<Vec<u8>> {
             match &array_stream {
                 Some(array) => {

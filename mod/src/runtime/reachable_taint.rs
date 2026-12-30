@@ -7,6 +7,9 @@ use super::*;
 // same uncertainty flag and read gates as individually tainted collections.
 pub(crate) const ALL_UNCERTAIN: &str = "<counted-reachability-bound>";
 pub(crate) const STATICS_SCANNED: &str = "<counted-static-graph-scanned>";
+// `<prefix><array key>`: an array a callee may have kept and the program has
+// stored into since. A field entry, so it survives heap collection like the rest.
+pub(crate) const KEPT_STORED: &str = "<counted-kept-array>|";
 const MAX_EDGES: usize = 4096;
 
 #[derive(Default)]
@@ -15,6 +18,9 @@ struct Walk {
     seen: BTreeSet<String>,
     edges: usize,
     exhausted: bool,
+    /// Arrays no callee can write (`unreachable_static_arrays`): followed,
+    /// never marked.
+    unmarked_arrays: BTreeSet<String>,
 }
 
 impl Walk {
@@ -242,7 +248,9 @@ impl<H: Host> Runtime<'_, H> {
                 if handle.kind() == HostKind::FabricModMetadata);
         // These operations cannot invoke user code or change their operands.
         // Every other opaque call is treated as a possible mutation.
-        if self.counted_factory_cannot_mutate(r, args)
+        if (self.heap_flags & heap::HEAP_FLAG_UNCERTAIN_COLLECTION != 0
+            && self.only_reads_elements(r, receiver, args))
+            || self.counted_factory_cannot_mutate(r, args)
             || known_read_only
             || context_hand_read
             || metadata_read
@@ -257,6 +265,9 @@ impl<H: Host> Runtime<'_, H> {
         {
             return;
         }
+        // Such a call is walked for the collections it may change, never for
+        // arrays.
+        let marks_arrays = !self.writes_no_array(r, receiver, args);
         let mut walk = Walk::default();
         walk.extend(receiver);
         walk.extend(args);
@@ -264,9 +275,26 @@ impl<H: Host> Runtime<'_, H> {
         // Once tainted, its collections stay uncertain on subsequent calls.
         let graph_epoch = self.host.reachability_epoch() as i64;
         if self.fields.get(STATICS_SCANNED) != Some(&Value::Long(graph_epoch)) {
+            if marks_arrays {
+                walk.unmarked_arrays = self.unreachable_static_arrays();
+                // Only a scan that marked the arrays may stand for the next one.
+                self.fields
+                    .insert(STATICS_SCANNED.into(), Value::Long(graph_epoch));
+            }
             walk.extend(self.static_fields.values());
-            self.fields
-                .insert(STATICS_SCANNED.into(), Value::Long(graph_epoch));
+        }
+        // A callee may have kept any array it was once given. The cost follows
+        // the stores since the last opaque call, so these spend no edges here.
+        if self.heap_flags & heap::HEAP_FLAG_UNCERTAIN_COLLECTION != 0 && marks_arrays {
+            let kept: Vec<String> = self
+                .fields
+                .range(KEPT_STORED.to_owned()..)
+                .map_while(|(field, _)| field.strip_prefix(KEPT_STORED).map(str::to_owned))
+                .collect();
+            for key in kept {
+                self.fields.remove(&format!("{KEPT_STORED}{key}"));
+                walk.pending.push(host_array::handle(key));
+            }
         }
         while !walk.exhausted {
             let Some(value) = walk.pending.pop() else {
@@ -301,6 +329,7 @@ impl<H: Host> Runtime<'_, H> {
                 {
                     host.note_deferred_register_escape(handle.key());
                 }
+                charset_coder::forget(self, handle);
                 if let Some(row) = handle.row() {
                     walk.extend(row.values());
                 } else if handle.kind() == HostKind::Callback {
@@ -313,6 +342,16 @@ impl<H: Host> Runtime<'_, H> {
                     }
                 }
                 walk.extend(handle.held());
+                // A bound handle keeps its arguments in its key alone.
+                if matches!(handle.kind(), HostKind::MethodHandle | HostKind::CallSite) {
+                    match method_handles::bound_values(handle.key()) {
+                        Some(values) => walk.extend(&values),
+                        None => walk.exhausted = true,
+                    }
+                }
+                self.stream_handle_reachable(&value, &mut |child| {
+                    walk.push(child);
+                });
                 // A method reference can capture an iterator (e.g. it::remove)
                 // whose backing collection is just as reachable as a direct capture.
                 let origin = match handle.kind() {
@@ -325,9 +364,13 @@ impl<H: Host> Runtime<'_, H> {
                 walk.extend(origin.as_ref());
             }
             if self.is_live_stream(marker) {
-                let root = self.pipelines.root_stream(marker);
-                for origin in self.pipelines.source_origins(root).into_iter().flatten() {
-                    walk.push(&origin);
+                self.stream_reachable(marker, &mut |child| {
+                    walk.push(child);
+                });
+            }
+            if let Some(key) = jar_object::object_key(&value) {
+                for link in self.host.throwable_links(key) {
+                    walk.push(&link);
                 }
             }
             if let Some(key) = host_array::array_key(&value) {
@@ -338,6 +381,9 @@ impl<H: Host> Runtime<'_, H> {
                 {
                     // An opaque reference array has no known element snapshot.
                     walk.exhausted = true;
+                }
+                if marks_arrays && !walk.unmarked_arrays.contains(key) {
+                    self.taint_array(key, r);
                 }
                 continue;
             }
@@ -428,10 +474,25 @@ impl<H: Host> Runtime<'_, H> {
                 }
             }
         }
+        charset_coder::forget_all(self);
         // A truncated walk proves nothing about unvisited objects. Saturate
         // the existing taint state rather than leaving their snapshots exact.
         self.heap_flags |= heap::HEAP_FLAG_UNCERTAIN_COLLECTION;
         self.fields.insert(ALL_UNCERTAIN.into(), Value::Int(1));
         self.host.mark_all_host_collections_uncertain();
+        // Likewise every array there is now.
+        if !marks_arrays {
+            return;
+        }
+        let unmarked = self.unreachable_static_arrays();
+        let arrays: Vec<String> = self
+            .arrays
+            .keys()
+            .filter(|key| !unmarked.contains(*key))
+            .cloned()
+            .collect();
+        for key in arrays {
+            self.taint_array(&key, r);
+        }
     }
 }

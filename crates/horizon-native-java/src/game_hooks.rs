@@ -506,6 +506,8 @@ impl GameHookContext {
 pub struct GameHookState {
     fields: BTreeMap<String, Value>,
     arrays: BTreeMap<String, crate::array_data::ArrayData>,
+    /// The runtime's `heap_flags`: the arrays above may carry taint.
+    heap_flags: u8,
     next_object: usize,
     next_array: usize,
     /// `mixin class|marker` for every object a Mixin class's constructor ran on.
@@ -1329,6 +1331,10 @@ impl<H: Host> Host for GameHookHost<'_, H> {
         self.inner.unknown_operand_call(r)
     }
 
+    fn refused_call(&mut self, r: &MethodRef) -> Result<Value, NativeError> {
+        self.inner.refused_call(r)
+    }
+
     fn modelled_to_string(&mut self, value: &Value) -> Option<String> {
         self.inner.modelled_to_string(value)
     }
@@ -1361,6 +1367,17 @@ impl<H: Host> Host for GameHookHost<'_, H> {
         self.inner.collection_generation(marker)
     }
 
+    fn index_collection_keys(&mut self, marker: &str, step: usize) {
+        self.inner.index_collection_keys(marker, step)
+    }
+
+    fn stayed_collection_keys(
+        &mut self,
+        marker: &str,
+    ) -> Option<std::collections::HashSet<String>> {
+        self.inner.stayed_collection_keys(marker)
+    }
+
     fn next_identity_run(&mut self) -> u64 {
         self.inner.next_identity_run()
     }
@@ -1381,8 +1398,16 @@ impl<H: Host> Host for GameHookHost<'_, H> {
         self.inner.note_identity_token_table_len(len)
     }
 
+    fn reversed_view_modifiable(&self, marker: &str) -> bool {
+        self.inner.reversed_view_modifiable(marker)
+    }
+
     fn reversed_view_source(&self, marker: &str) -> Option<String> {
         self.inner.reversed_view_source(marker)
+    }
+
+    fn is_reversed_view(&self, marker: &str) -> bool {
+        self.inner.is_reversed_view(marker)
     }
 
     fn collection_slice(&self, marker: &str) -> Option<&[Value]> {
@@ -1407,6 +1432,38 @@ impl<H: Host> Host for GameHookHost<'_, H> {
 
     fn set_collection_comparator(&mut self, marker: &str, comparator: Value) {
         self.inner.set_collection_comparator(marker, comparator)
+    }
+
+    fn queue_capacity(&self, marker: &str) -> Option<i32> {
+        self.inner.queue_capacity(marker)
+    }
+
+    fn set_queue_capacity(&mut self, marker: &str, capacity: i32) {
+        self.inner.set_queue_capacity(marker, capacity)
+    }
+
+    fn queue_removals(&self, marker: &str) -> blocking_queue::QueueRemovals {
+        self.inner.queue_removals(marker)
+    }
+
+    fn note_queue_removal(&mut self, marker: &str, behind_head: bool) {
+        self.inner.note_queue_removal(marker, behind_head)
+    }
+
+    fn set_queue_walker(&mut self, marker: &str, walker: &str, linked: bool) {
+        self.inner.set_queue_walker(marker, walker, linked)
+    }
+
+    fn queue_has_walker(&self, marker: &str) -> bool {
+        self.inner.queue_has_walker(marker)
+    }
+
+    fn watch_queue_reads(&mut self, marker: &str) {
+        self.inner.watch_queue_reads(marker)
+    }
+
+    fn unwatch_queue_reads(&mut self) -> bool {
+        self.inner.unwatch_queue_reads()
     }
 
     fn take_red_black_tree(&mut self, marker: &str) -> Option<tree_map::RedBlackTree> {
@@ -1445,6 +1502,10 @@ impl<H: Host> Host for GameHookHost<'_, H> {
         self.inner.iterator_cursor(marker)
     }
 
+    fn iterator_snapshot(&self, marker: &str) -> Option<&[Value]> {
+        self.inner.iterator_snapshot(marker)
+    }
+
     fn view_copy_source(&self, marker: &str) -> Option<String> {
         self.inner.view_copy_source(marker)
     }
@@ -1477,12 +1538,24 @@ impl<H: Host> Host for GameHookHost<'_, H> {
         self.inner.synchronized_wrapped(value)
     }
 
+    fn properties_defaults_of(&self, marker: &str) -> Option<String> {
+        self.inner.properties_defaults_of(marker)
+    }
+
     fn mod_stamp(&self, marker: &str) -> mod_count::ModStamp {
         self.inner.mod_stamp(marker)
     }
 
     fn store_mod_stamp(&mut self, marker: &str, stamp: mod_count::ModStamp) {
         self.inner.store_mod_stamp(marker, stamp)
+    }
+
+    fn peak_size(&self, marker: &str) -> usize {
+        self.inner.peak_size(marker)
+    }
+
+    fn replace_peak_size(&mut self, marker: &str, size: usize) -> usize {
+        self.inner.replace_peak_size(marker, size)
     }
 
     fn has_uncertain_collections(&self) -> bool {
@@ -1495,6 +1568,30 @@ impl<H: Host> Host for GameHookHost<'_, H> {
 
     fn mark_host_collection_uncertain(&mut self, marker: &str) {
         self.inner.mark_host_collection_uncertain(marker)
+    }
+
+    fn hold_unknown_contents(&mut self, marker: &str, list_class: &str, call: MethodRef) {
+        self.inner.hold_unknown_contents(marker, list_class, call)
+    }
+
+    fn unknown_contents_unmodifiable(&self, marker: &str) -> bool {
+        self.inner.unknown_contents_unmodifiable(marker)
+    }
+
+    fn unknown_contents(&self, marker: &str) -> Option<MethodRef> {
+        self.inner.unknown_contents(marker)
+    }
+
+    fn has_unknown_contents(&self) -> bool {
+        self.inner.has_unknown_contents()
+    }
+
+    fn clear_unknown_contents_of(&mut self, marker: &str) {
+        self.inner.clear_unknown_contents_of(marker)
+    }
+
+    fn note_unknown_append(&mut self, marker: &str) {
+        self.inner.note_unknown_append(marker)
     }
 
     fn mark_all_host_collections_uncertain(&mut self) {
@@ -1561,6 +1658,26 @@ impl<H: Host> Host for GameHookHost<'_, H> {
         self.inner.store_list_iterator(marker, state)
     }
 
+    fn note_view_sort(&mut self, marker: Option<String>) {
+        self.inner.note_view_sort(marker)
+    }
+
+    fn view_sort(&self, marker: &str) -> bool {
+        self.inner.view_sort(marker)
+    }
+
+    fn collections_equivalent(&mut self, marker: &str, moves_nothing: bool) -> Option<Value> {
+        self.inner.collections_equivalent(marker, moves_nothing)
+    }
+
+    fn collections_elements(&self, marker: &str) -> Option<Vec<Value>> {
+        self.inner.collections_elements(marker)
+    }
+
+    fn empty_list_copy(&mut self) -> Option<Value> {
+        self.inner.empty_list_copy()
+    }
+
     fn sub_lists_of_any(&self) -> usize {
         self.inner.sub_lists_of_any()
     }
@@ -1591,6 +1708,10 @@ impl<H: Host> Host for GameHookHost<'_, H> {
 
     fn set_host_iterator_cursor(&mut self, marker: &str, cursor: usize) {
         self.inner.set_host_iterator_cursor(marker, cursor)
+    }
+
+    fn set_host_iterator_rest(&mut self, marker: &str, from: usize, rest: Vec<Value>) {
+        self.inner.set_host_iterator_rest(marker, from, rest)
     }
 
     fn host_iterator_origin(&self, marker: &str) -> Option<Value> {
@@ -1975,6 +2096,10 @@ impl<H: Host> Host for GameHookHost<'_, H> {
         self.inner.sandbox_paths()
     }
 
+    fn resource_stream_peek(&self, marker: &str) -> Option<(u64, &[u8])> {
+        self.inner.resource_stream_peek(marker)
+    }
+
     fn resource_stream_text(&mut self, marker: &str) -> Option<String> {
         self.inner.resource_stream_text(marker)
     }
@@ -2038,12 +2163,20 @@ impl<H: Host> Host for GameHookHost<'_, H> {
         self.inner.throwable_suppressed(marker)
     }
 
+    fn throwable_links(&self, marker: &str) -> Vec<Value> {
+        self.inner.throwable_links(marker)
+    }
+
     fn record_throwable_suppressed(&mut self, marker: &str, value: Value) {
         self.inner.record_throwable_suppressed(marker, value);
     }
 
     fn record_throwable_cause(&mut self, marker: &str, cause: Value) {
         self.inner.record_throwable_cause(marker, cause);
+    }
+
+    fn recorded_throwable_cause(&self, marker: &str) -> Option<Value> {
+        self.inner.recorded_throwable_cause(marker)
     }
 
     fn record_wrapped_cause(&mut self, class: &str, message: Option<&str>, cause: Value) {
@@ -2571,10 +2704,11 @@ impl NativeJar {
                 io_writer_bytes: BTreeMap::new(),
                 io_stream_positions: BTreeMap::new(),
                 io_writer_charsets: BTreeMap::new(),
+                io_mem: Default::default(),
                 io_writer_sinks: BTreeMap::new(),
                 io_paths,
                 io_files,
-                io_file_bytes,
+                io_file_bytes: io_file_bytes.into(),
                 io_dirs,
                 watch: Default::default(),
                 annotations: BTreeMap::new(),
@@ -2590,7 +2724,7 @@ impl NativeJar {
                 next_frame_id: 0,
                 shape_extraction: None,
                 check_shape_probes: false,
-                heap_flags: 0,
+                heap_flags: state.heap_flags,
                 budget,
                 unknown_value_markers,
             };
@@ -2762,6 +2896,7 @@ impl NativeJar {
                 runtime.persist_io_state()?;
                 state.fields = std::mem::take(&mut runtime.fields);
                 state.arrays = std::mem::take(&mut runtime.arrays);
+                state.heap_flags = runtime.heap_flags;
             } else {
                 // Game objects' fields stay with `state` and are also mirrored back
                 // to the resident host heap so event listeners and menu callbacks

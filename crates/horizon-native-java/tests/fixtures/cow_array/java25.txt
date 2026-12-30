@@ -1,0 +1,19 @@
+listDirect=[b, a]
+listEmpty=[]
+listNulls=[null, a, a]
+listNullArray=java.lang.NullPointerException: Cannot read the array length because "toCopyIn" is null
+listCopies=[b, a, z] 3 b x
+listReads=true 1 true 4096 false
+listBoxed=[1, 2, 3]
+listReference=[b, a]
+listSubclass=[b, a, c] 3
+listIterates=ba 4
+listChanged=[changed, a]
+listChangedReference=[changed, a]
+listRecords=[Id[n=1], Id[n=2]] true1true[Id[n=2]]
+listObjects=[a, 1, null] 31
+listPrimitiveArrays=2 93
+listValuesArray=[RED]
+listNullReference=NPE
+listChangedUnread=ok
+listChangedUnreadReference=ok

@@ -283,8 +283,15 @@ impl Fixture {
         for (class, body) in mixins {
             sources.insert(format!("demo/{class}.java"), format!("{HEADER}{body}\n"));
         }
+        // A name with a `/` is its own path: Mixin refuses to load an ordinary
+        // class from the configs' package, `demo`.
         for (class, body) in classes_in_jar {
-            sources.insert(format!("demo/{class}.java"), (*body).to_owned());
+            let class = if class.contains('/') {
+                (*class).to_owned()
+            } else {
+                format!("demo/{class}")
+            };
+            sources.insert(format!("{class}.java"), (*body).to_owned());
         }
         let mut paths = Vec::new();
         for (relative, body) in &sources {
@@ -651,3 +658,77 @@ fn lookup_in_an_unapplied_interface_mixin_names_its_own_class() {
 // Config plugins (an answering plugin, a declined Mixin, a plugin whose
 // apply hook does work) are covered by `fixture_mixin_plugins.rs`, against
 // the real `IMixinConfigPlugin` descriptors.
+
+/// A callback that builds throwables whose `fillInStackTrace` calls `initCause`.
+const CAUSED: &[(&str, &str)] = &[(
+    "CauseMixin",
+    "@Mixin(MinecraftServer.class) public class CauseMixin {
+    @Inject(method = \"stopServer\", at = @At(\"HEAD\"))
+    private static void stopping(CallbackInfo ci) {
+        Throwable kept = new demoprobe.Kept();
+        HookSink.mark(kept.getCause() == null ? \"lost\" : kept.getCause().getMessage());
+        new demoprobe.Twice(new Error(\"t\"));
+    }
+}",
+)];
+
+/// Java keeps the first cause here, and throws on the second `initCause` there.
+const CAUSED_CLASSES: &[(&str, &str)] = &[
+    (
+        "demoprobe/Kept",
+        "package demoprobe;
+public class Kept extends javax.xml.stream.XMLStreamException {
+    @Override public synchronized Throwable fillInStackTrace() {
+        initCause(new IllegalStateException(\"kept\"));
+        return this;
+    }
+}",
+    ),
+    (
+        "demoprobe/Twice",
+        "package demoprobe;
+public class Twice extends BootstrapMethodError {
+    public Twice(Throwable cause) { super(cause); }
+    @Override public Throwable fillInStackTrace() {
+        initCause(new Error(\"set\"));
+        return this;
+    }
+}",
+    ),
+];
+
+#[test]
+fn a_callback_keeps_the_cause_set_while_a_throwable_is_filled() {
+    let fixture = Fixture::build_with(
+        "caused",
+        CAUSED,
+        CAUSED_CLASSES,
+        &[("demo.mixins.json", None, &["CauseMixin"])],
+    );
+    let jar = fixture.load();
+    let weave = jar.plan_load_time_weave_with_game_hooks(MixinSide::Server);
+    let registrations = jar.register_game_hooks(&weave).unwrap();
+    let mut host = StdHost::new();
+    fire(
+        &jar,
+        &registrations,
+        &mut host,
+        "server_stopping",
+        &[],
+        None,
+    )
+    .unwrap();
+    assert_eq!(
+        sink(&host),
+        [("mark".to_owned(), vec![Value::Ref(Some("kept".into()))])]
+    );
+    // The constructor's own `initCause` throws on Java: not answered, counted.
+    assert!(
+        host.unknown_host_calls().contains(&(
+            "java/lang/BootstrapMethodError#<init>(Ljava/lang/Throwable;)V".to_owned(),
+            1
+        )),
+        "{:?}",
+        host.unknown_host_calls()
+    );
+}

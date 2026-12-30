@@ -1,0 +1,45 @@
+comparatorArrays=1
+comparatorOnly=1
+nullComparator=null
+strategyOnly=1
+strategySet=true
+emptyComparatorSource=1
+emptySkipListSource=1
+emptyComparatorAsMap=null
+emptyStrategySource=1
+emptyStrategyArrays=1
+referenceMap=null
+lazySource=1 1
+unusedArrays=0
+emptyIntoTree=0
+subclass=0
+sortedSource=1
+openReads=5 1 true true null
+openOwnContents=5 6 false false true
+openOneEntry=k=1,
+openFromEmpty=0
+linkedReads=5 1 true true null
+linkedOwnContents=5 6 false false true
+linkedOneEntry=k=1,
+linkedFromEmpty=0
+treeReads=5 1 true true null
+treeOwnContents=5 6 false false true
+treeOneEntry=k=1,
+treeFromEmpty=0
+arrayReads=5 1 true true null
+arrayOwnContents=5 6 false false true
+arrayOneEntry=k=1,
+arrayFromEmpty=0
+linkedOrder=bb=2,zz=3,mm=4,a=1,q=9,
+arrayOrder=bb=2,zz=3,mm=4,a=1,q=9,
+linkedFromTree=a=1,bb=2,mm=4,q=9,zz=3,
+loadFactor=5 9
+objectToInt=9 0 5
+intKeys=2 f o
+fromFastutil=1 6
+fromWrapper=5 1
+fromConcurrent=1 3
+emptyArrays=0
+arrays=2 w
+fromNull=java.lang.NullPointerException: Cannot invoke "java.util.Map.size()" because "m" is null
+changedSource=6

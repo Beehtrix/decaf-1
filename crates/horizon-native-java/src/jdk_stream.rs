@@ -86,7 +86,7 @@ fn require_non_null(values: &[Value]) -> Result<(), NativeError> {
 /// reverse-order singleton for `null`, natural order for it, the operand
 /// of a reversed comparator (`c.reversed().reversed() == c`), otherwise a
 /// new `ReverseComparator2` over `c`.
-fn reverse_of(c: &Value) -> Value {
+pub(crate) fn reverse_of(c: &Value) -> Value {
     if *c == Value::Ref(None) {
         return comparator("reverse-natural", &[]);
     }
@@ -498,10 +498,12 @@ impl<H: crate::Host> crate::Runtime<'_, H> {
         args: &[Value],
     ) -> Result<Option<Value>, NativeError> {
         let (list, comparator) = match (r.owner.as_str(), r.name.as_str(), r.descriptor.as_str()) {
-            ("java/util/Collections", "sort", "(Ljava/util/List;)V") => {
-                (args.first().cloned(), Value::Ref(None))
-            }
-            ("java/util/Collections", "sort", "(Ljava/util/List;Ljava/util/Comparator;)V") => (
+            // One argument only where `sequenced.rs` added the reverse order.
+            (
+                "java/util/Collections",
+                "sort",
+                "(Ljava/util/List;)V" | "(Ljava/util/List;Ljava/util/Comparator;)V",
+            ) => (
                 args.first().cloned(),
                 args.get(1).cloned().unwrap_or(Value::Ref(None)),
             ),
@@ -523,6 +525,19 @@ impl<H: crate::Host> crate::Runtime<'_, H> {
         // (`ImmutableCollections`' and `UnmodifiableList`'s own `sort`), and
         // `Collections.sort` calls it: a sub-list of one is just as
         // unmodifiable (#558 review).
+        // A `subList` of `Collections.singletonList` sorts by `set` too.
+        let fixed_range = key.as_deref().is_some_and(|marker| {
+            self.host.collection_contents_fixed(marker)
+                && self.host_collection_class(&list).as_deref()
+                    == Some("java/util/AbstractList$RandomAccessSubList")
+        }) && !crate::runtime_collection_values(self.host, &list)?.is_empty();
+        if fixed_range {
+            return Err(NativeError::UncaughtException {
+                class: "java/lang/UnsupportedOperationException".into(),
+                message: None,
+                frame: None,
+            });
+        }
         if key.as_deref().is_some_and(|marker| {
             self.host.is_unmodifiable_collection(marker)
                 || self.host_collection_class(&list).is_some_and(|class| {
@@ -540,12 +555,17 @@ impl<H: crate::Host> crate::Runtime<'_, H> {
                 frame: None,
             });
         }
+        let through_view = key.as_deref().is_some_and(|marker| {
+            let under = self.peel_reversed(marker);
+            self.host.view_sort(&under)
+        });
+        self.host.note_view_sort(None);
         if key
             .as_deref()
-            .is_some_and(|marker| self.host.is_detached_sub_list(marker))
+            .is_some_and(|marker| !through_view && self.host.is_detached_sub_list(marker))
             || key
                 .as_deref()
-                .is_some_and(|marker| self.host.sub_list_link(marker).is_some())
+                .is_some_and(|marker| !through_view && self.host.sub_list_link(marker).is_some())
         {
             if key
                 .as_deref()
@@ -566,7 +586,8 @@ impl<H: crate::Host> crate::Runtime<'_, H> {
         // writes nothing back then.
         let in_place = self
             .host_collection_class(&list)
-            .is_some_and(|class| class == "java/util/ArrayList");
+            .is_some_and(|class| class == "java/util/ArrayList")
+            && !through_view;
         // A comparator that changes the list: the JDK sorts its array (or a
         // copy) around the change and then checks `modCount`. Not modelled:
         // counted, with the exception a structural change ends in.
@@ -603,10 +624,19 @@ impl<H: crate::Host> crate::Runtime<'_, H> {
         };
         // `Arrays.asList`'s view sorts its array in place: no structural
         // change (`array_views.rs`).
-        if matches!(
-            self.host_collection_class(&list).as_deref(),
-            Some(crate::array_views::CLASS | crate::array_views::WINDOW_CLASS)
-        ) {
+        // So does a view still here (`Collections.sort(view)`, which keeps
+        // no comparator to reverse); over a list that cannot be modified it
+        // goes on to `clear`, which throws.
+        let view_set = expect_ref(&list).is_some_and(|marker| {
+            let under = self.peel_reversed(marker);
+            through_view || (under != *marker && !self.host.collection_contents_fixed(&under))
+        });
+        if view_set
+            || matches!(
+                self.host_collection_class(&list).as_deref(),
+                Some(crate::array_views::CLASS | crate::array_views::WINDOW_CLASS)
+            )
+        {
             self.host.replace_mutable_collection(&list, sorted);
             return Ok(Some(Value::Void));
         }
@@ -651,7 +681,10 @@ impl<H: crate::Host> crate::Runtime<'_, H> {
             Value::Ref(Some(marker)) => Some(marker.clone()),
             _ => None,
         };
-        let immutable = self
+        let under = key.as_deref().map(|marker| self.peel_reversed(marker));
+        let immutable = under.as_deref().is_some_and(|under| {
+            key.as_deref() != Some(under) && self.host.collection_contents_fixed(under)
+        }) || self
             .host_collection_class(list)
             .is_some_and(|class| class.starts_with("java/util/ImmutableCollections$"))
             || key
@@ -801,6 +834,13 @@ impl<H: crate::Host> crate::Runtime<'_, H> {
         };
         // `range`, `of` and `empty` are SIZED.
         let stream = self.new_stream(class, method, values);
+        // `of(int...)` reads its array as it traverses, like `Arrays.stream`.
+        if r.name == "of"
+            && r.descriptor.starts_with("([")
+            && let Some(array) = args.first()
+        {
+            self.mark_array_source(&stream, array, 0);
+        }
         self.mark_sized(&stream);
         Ok(Some(stream))
     }

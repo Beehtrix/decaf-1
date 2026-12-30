@@ -41,7 +41,7 @@ public class Probe {
     com.mojang.serialization.MapCodec<?> map = a.codec();
     net.minecraft.network.codec.StreamCodec<?, ?> stream = a.streamCodec();
     com.mojang.serialization.MapCodec<Object> suppliedMap = new com.mojang.serialization.MapCodec<>();
-    net.minecraft.network.codec.StreamCodec<Object, Object> suppliedStream = new net.minecraft.network.codec.StreamCodec<>();
+    net.minecraft.network.codec.StreamCodec<Object, Object> suppliedStream = new net.minecraft.network.codec.StreamCodec<>() {};
     ParticleType<?> complex = FabricParticleTypes.complex(true, suppliedMap, suppliedStream);
     return (map == a.codec()) + "|" + (stream == a.streamCodec()) + "|"
         + (complex.codec() == suppliedMap) + "|" + (complex.streamCodec() == suppliedStream);

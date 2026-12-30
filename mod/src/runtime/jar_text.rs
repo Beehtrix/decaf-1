@@ -82,7 +82,10 @@ impl<H: Host> Runtime<'_, H> {
         method: &str,
     ) -> Result<Option<String>, NativeError> {
         refuse_unknown_value(value)?;
-        if self.is_counted_string(value)
+        // A buffer's or a coder's text is its content or its identity, which this
+        // path cannot read.
+        if crate::runtime::charset_coder::is_coder_or_buffer(value)
+            || self.is_counted_string(value)
             || self
                 .uncertain_reachable(value, &object_to_string())
                 .is_some()
@@ -307,9 +310,12 @@ impl<H: Host> Runtime<'_, H> {
         {
             return Ok(Some(Value::Ref(Some(text))));
         }
-        self.host
-            .invoke_instance(&object_to_string(), value, &[])
-            .map(Some)
+        let text = self.host.invoke_instance(&object_to_string(), value, &[])?;
+        // The text of unknown contents is unknown for the same reason.
+        Ok(Some(match self.unknown_contents_of(value) {
+            Some(call) => unknown_value(&call),
+            None => text,
+        }))
     }
 
     /// `String.valueOf(value)` as text, for a runtime path that prints a

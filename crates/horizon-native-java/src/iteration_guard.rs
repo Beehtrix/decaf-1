@@ -35,6 +35,9 @@
 //! - **`ArrayList`/`Vector.removeIf`** is JDK 25's: it tests every element
 //!   first (survivors up to the first match, then the rest into a bit set),
 //!   throws if `modCount` moved, and only then removes.
+//!   Its predicate reads the array the list had. Only removals are followed
+//!   there: after the list grew past its size, or was trimmed, it may have
+//!   moved to another array, and the later elements are counted.
 //!   **`LinkedList.removeIf`** is `Collection.removeIf`: it removes through
 //!   the iterator as it goes, so a predicate that throws leaves the earlier
 //!   removals done.
@@ -47,6 +50,7 @@
 use super::*;
 use mod_count::{ModStamp, ModVerdict};
 use std::sync::Arc;
+use tree_map::skip_list::SkipCursor;
 
 /// A guarded iterator: what it walks, whose `modCount` it checks, and that
 /// count when the iterator was made.
@@ -77,6 +81,12 @@ pub struct IteratorGuard {
     /// fails fast: `structure` is the map's key sequence it last saw, and a
     /// step after the map changed is counted (`guard_fastutil_iterator`).
     pub(crate) fastutil: bool,
+    /// An iterator over a skip list, which never fails fast
+    /// (`tree_map/skip_list.rs`).
+    skip: Option<SkipCursor>,
+    /// An iterator over a queue of `blocking_queue.rs`, which never fails
+    /// fast (`queue_iterator_step`).
+    queue: Option<QueueWalk>,
 }
 
 impl IteratorGuard {
@@ -85,6 +95,9 @@ impl IteratorGuard {
         out.push(self.root.as_str());
         for entry in self.structure.iter() {
             out.push(entry.as_str());
+        }
+        if let Some(skip) = &self.skip {
+            skip.root_texts(out);
         }
     }
 }
@@ -97,6 +110,15 @@ pub struct DequeCursor {
     remaining: usize,
     last_ret: Option<usize>,
     descending: bool,
+}
+
+/// What is known of an iterator that sees later changes of its queue.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum QueueWalk {
+    /// It returns what the host's snapshot holds.
+    Snapshot,
+    /// A change reached what it had yet to visit: every step is counted.
+    Lost,
 }
 
 /// How a fail-fast collection iterates.
@@ -142,7 +164,38 @@ fn concurrent_modification() -> NativeError {
     }
 }
 
+/// The array under an array-backed list while `removeIf` runs over it.
+struct BackingArray {
+    marker: String,
+    /// Where the receiver's range starts in it.
+    offset: usize,
+    /// The size of the list when `removeIf` began: up to it, the list stays
+    /// in the array.
+    room: usize,
+    /// Whether the list may have left it for another one.
+    left: bool,
+    /// The list's peak before `removeIf` began, put back after it.
+    peak_before: usize,
+}
+
 impl<H: Host> Runtime<'_, H> {
+    /// What an iterator over `value` checks. A reversed view iterates its
+    /// list's `listIterator` backwards, so it fails fast as that list does.
+    fn guard_source(&self, value: &Value) -> Option<(Value, FailFast)> {
+        self.fail_fast_source(value).or_else(|| {
+            let marker = expect_ref(value)?;
+            let under = self.peel_reversed(marker);
+            if under == *marker {
+                return None;
+            }
+            let class = self.host_collection_class(&crate::jar_object::stored_value(&under))?;
+            match fail_fast(&class)? {
+                how @ (FailFast::ArrayList | FailFast::Cursor) => Some((value.clone(), how)),
+                _ => None,
+            }
+        })
+    }
+
     /// The fail-fast collection `value` iterates (a view copy's map, an
     /// unmodifiable view's collection), and how.
     fn fail_fast_source(&self, value: &Value) -> Option<(Value, FailFast)> {
@@ -263,6 +316,32 @@ impl<H: Host> Runtime<'_, H> {
         {
             return self.fastutil_iterator_step(r, receiver, &marker, guard, args);
         }
+        if matches!(
+            (r.name.as_str(), r.descriptor.as_str()),
+            ("next", "()Ljava/lang/Object;") | ("remove", "()V")
+        ) && let Some(mut guard) = self.host.iterator_guard(&marker)
+            && let Some(cursor) = &mut guard.skip
+        {
+            // `next()` is the host's, once the elements it has yet to return
+            // are right. An unmodifiable view's iterator refuses `remove()`.
+            let answer = if r.name == "next" {
+                self.skip_iterator_next(r, &marker, &guard.source, &guard.root, cursor)
+                    .map(|()| None)
+            } else if guard.root == guard.source {
+                self.skip_iterator_remove(&marker, &guard.source, cursor)
+                    .map(Some)
+            } else {
+                return Ok(None);
+            };
+            self.host.store_iterator_guard(&marker, guard);
+            return answer;
+        }
+        if matches!(r.name.as_str(), "hasNext" | "next")
+            && let Some(guard) = self.host.iterator_guard(&marker)
+            && let Some(walk) = guard.queue
+        {
+            return self.queue_iterator_step(r, &marker, guard, walk);
+        }
         match (r.name.as_str(), r.descriptor.as_str()) {
             ("iterator", "()Ljava/util/Iterator;") => {
                 // The entry set of the linked fastutil map the model answers, typed as a
@@ -274,7 +353,31 @@ impl<H: Host> Runtime<'_, H> {
                 {
                     return self.host.unknown_operand_call(r).map(|_| None);
                 }
-                let Some((source, how)) = self.fail_fast_source(receiver) else {
+                if let Some((iterator, source, cursor)) = self.skip_iterator(r, receiver, args)? {
+                    if let Some(key) = crate::host_iterator::marker(&iterator) {
+                        self.host.store_iterator_guard(
+                            key,
+                            IteratorGuard {
+                                source: source.list,
+                                root: source.handed,
+                                cursor: None,
+                                expected: ModStamp::default(),
+                                collection_generation: None,
+                                structure: Vec::new().into(),
+                                deque: false,
+                                deque_cursor: None,
+                                fastutil: false,
+                                skip: Some(cursor),
+                                queue: None,
+                            },
+                        );
+                    }
+                    return Ok(Some(iterator));
+                }
+                if self.is_concurrent_queue(receiver) {
+                    return self.queue_iterator(r, receiver, marker, args).map(Some);
+                }
+                let Some((source, how)) = self.guard_source(receiver) else {
                     return Ok(None);
                 };
                 let source_marker = expect_ref(&source).cloned().unwrap_or_default();
@@ -282,7 +385,9 @@ impl<H: Host> Runtime<'_, H> {
                 let structure = self.structure_of(&source, how)?;
                 let expected = self.capture_mod_count(&source);
                 let collection_generation = self.host.collection_generation(&source_marker);
-                let deque = !self.has_mod_count(&source);
+                // A view's counter is its list's.
+                let under = self.peel_reversed(&source_marker);
+                let deque = !self.has_mod_count(&crate::jar_object::stored_value(&under));
                 // `DeqIterator`: `cursor = head`, `remaining = size()`.
                 let deque_cursor = (how == FailFast::Deque)
                     .then(|| self.host.deque_layout(&source_marker))
@@ -311,6 +416,8 @@ impl<H: Host> Runtime<'_, H> {
                             deque,
                             deque_cursor,
                             fastutil: false,
+                            skip: None,
+                            queue: None,
                         },
                     );
                 }
@@ -331,7 +438,11 @@ impl<H: Host> Runtime<'_, H> {
                 };
                 let source = crate::jar_object::stored_value(&guard.source);
                 let size = self.cursor_elements(&source)?.len();
-                let more = if not_equal {
+                // A view's iterator runs until its list's cursor is 0: the
+                // size it started with, whatever the list holds now.
+                let more = if self.host.is_reversed_view(&guard.source) {
+                    cursor < guard.structure.len()
+                } else if not_equal {
                     cursor != size
                 } else {
                     cursor < size
@@ -348,6 +459,10 @@ impl<H: Host> Runtime<'_, H> {
                 if guard.deque_cursor.is_some() {
                     return self.deque_remove(r, &marker, guard).map(Some);
                 }
+                // A queue's iterator never fails fast; the host counts its `remove`.
+                if guard.queue.is_some() {
+                    return Ok(None);
+                }
                 let Some(can_remove) = self.host.host_iterator_can_remove(&marker) else {
                     return Ok(None);
                 };
@@ -362,7 +477,7 @@ impl<H: Host> Runtime<'_, H> {
                 let answer = self.host.invoke_instance(r, receiver, args)?;
                 let source = crate::jar_object::stored_value(&guard.source);
                 let how = self
-                    .fail_fast_source(&source)
+                    .guard_source(&source)
                     .map_or(FailFast::MapKeys, |(_, how)| how);
                 guard.expected = self.capture_mod_count(&source);
                 guard.collection_generation = self.host.collection_generation(&guard.source);
@@ -440,6 +555,24 @@ impl<H: Host> Runtime<'_, H> {
                 self.deque_for_each(r, receiver, &action)
             }
             ("forEach", "(Ljava/util/function/Consumer;)V") => {
+                // A list refuses `null` up front; a reversed view only when
+                // its loop has an element to hand to it.
+                if args.first() == Some(&Value::Ref(None))
+                    && expect_ref(receiver).is_some_and(|marker| self.host.is_reversed_view(marker))
+                {
+                    if self.collection_elements(receiver)?.is_empty() {
+                        return Ok(Some(Value::Void));
+                    }
+                    return Err(NativeError::UncaughtException {
+                        class: "java/lang/NullPointerException".into(),
+                        message: Some(
+                            "Cannot invoke \"java.util.function.Consumer.accept(Object)\" \
+                             because \"action\" is null"
+                                .to_owned(),
+                        ),
+                        frame: None,
+                    });
+                }
                 if self.is_copy_on_write_list(receiver) {
                     let callback = args.first().cloned().unwrap_or(Value::Ref(None));
                     if callback == Value::Ref(None) {
@@ -452,7 +585,7 @@ impl<H: Host> Runtime<'_, H> {
                     // Snapshot traversal is handled by `collection_callback.rs`.
                     return Ok(None);
                 }
-                let Some((source, how)) = self.fail_fast_source(receiver) else {
+                let Some((source, how)) = self.guard_source(receiver) else {
                     return Ok(None);
                 };
                 if !matches!(how, FailFast::ArrayList | FailFast::Cursor)
@@ -683,9 +816,94 @@ impl<H: Host> Runtime<'_, H> {
                 deque: false,
                 deque_cursor: None,
                 fastutil: true,
+                skip: None,
+                queue: None,
             },
         );
         Ok(())
+    }
+
+    fn queue_iterator(
+        &mut self,
+        r: &MethodRef,
+        receiver: &Value,
+        source: String,
+        args: &[Value],
+    ) -> Result<Value, NativeError> {
+        let expected = self.mod_stamp(&source);
+        let collection_generation = self.host.collection_generation(&source);
+        let iterator = self.host.invoke_instance(r, receiver, args)?;
+        if let Some(marker) = crate::host_iterator::marker(&iterator) {
+            self.link_queue_walker(&source, marker);
+            self.host.store_iterator_guard(
+                marker,
+                IteratorGuard {
+                    root: source.clone(),
+                    source,
+                    cursor: None,
+                    expected,
+                    collection_generation,
+                    structure: Arc::new([]),
+                    deque: false,
+                    deque_cursor: None,
+                    fastutil: false,
+                    queue: Some(QueueWalk::Snapshot),
+                    skip: None,
+                },
+            );
+        }
+        Ok(iterator)
+    }
+
+    /// `hasNext` and `next` of a [`Self::queue_iterator`]. The iterator holds
+    /// the element it returns next, so a change matters when `next()` looks for
+    /// the one after it. The host's snapshot has the answer while elements were
+    /// only removed, and none of those left to visit.
+    fn queue_iterator_step(
+        &mut self,
+        r: &MethodRef,
+        marker: &str,
+        guard: IteratorGuard,
+        walk: QueueWalk,
+    ) -> Result<Option<Value>, NativeError> {
+        if walk == QueueWalk::Lost {
+            return self.host.unknown_operand_call(r).map(|_| None);
+        }
+        // A `hasNext` that answers `false` unlinks JDK 25's iterator.
+        if r.name == "hasNext"
+            && let (Some(at), Some(snapshot)) = (
+                self.host.iterator_cursor(marker),
+                self.host.iterator_snapshot(marker),
+            )
+            && at >= snapshot.len()
+        {
+            self.host.set_queue_walker(&guard.source, marker, false);
+        }
+        let generation = self.host.collection_generation(&guard.source);
+        if r.name == "hasNext" || generation == guard.collection_generation {
+            return Ok(None);
+        }
+        // The element `next()` returns now is held already.
+        let intact = match (
+            self.host.iterator_cursor(marker),
+            self.host.iterator_snapshot(marker),
+        ) {
+            (Some(at), Some(snapshot)) => {
+                self.walk_is_intact(&guard.source, guard.expected, snapshot, at + 1)
+            }
+            _ => true,
+        };
+        let queue = if intact { walk } else { QueueWalk::Lost };
+        self.host.store_iterator_guard(
+            marker,
+            IteratorGuard {
+                collection_generation: generation,
+                queue: Some(queue),
+                skip: None,
+                ..guard
+            },
+        );
+        Ok(None)
     }
 
     /// `hasNext`, `next` and `remove` of an iterator guarded by
@@ -738,12 +956,41 @@ impl<H: Host> Runtime<'_, H> {
         let root = self.mod_count_root(&marker);
         let expected = self.mod_stamp(&root);
         let structure = self.structure_of(source, how)?;
+        // A reversed view's `forEach` is its iterator's loop: the size it
+        // started with, and the check before each `next()` only.
+        // A `subList` inherits the same default.
+        let view = self.host.is_reversed_view(&marker);
+        if *callback == Value::Ref(None) {
+            return Err(NativeError::UncaughtException {
+                class: "java/lang/NullPointerException".into(),
+                message: None,
+                frame: None,
+            });
+        }
+        // A `subList` and a `LinkedList` inherit `Iterable.forEach`:
+        // `hasNext` is `cursor != size`, checked before `next()` checks.
+        let sub_list = self.host.sub_list_link(&marker).is_some();
+        let array_sub_list = sub_list
+            && self
+                .host_collection_class(&crate::jar_object::stored_value(&root))
+                .as_deref()
+                == Some("java/util/ArrayList");
+        let linked = self.host_collection_class(source).as_deref() == Some("java/util/LinkedList");
         // `ArrayList` reads its size once.
         let size = structure.len();
         let mut index = 0;
         loop {
             let verdict = self.mod_verdict(&root, expected, source, how, &structure)?;
             let live = self.collection_elements(source)?;
+            let own_size = self.host.sub_list_link(&marker).map(|link| link.size());
+            if view && index >= size
+                || sub_list
+                    && !view
+                    && own_size.is_some_and(|size| index == size || !array_sub_list && index > size)
+                || linked && !view && index >= live.len()
+            {
+                return Ok(Value::Void);
+            }
             let done = match how {
                 FailFast::ArrayList => verdict != ModVerdict::Same || index >= size,
                 _ => index >= live.len() || verdict != ModVerdict::Same,
@@ -795,6 +1042,65 @@ impl<H: Host> Runtime<'_, H> {
         self.host.unknown_operand_call(&counted).map(|_| ())
     }
 
+    /// The array `removeIf` of `source` reads: its list, `source`'s place in
+    /// it, and the size past which that list may move to another array. The
+    /// runtime does not keep capacities, so only the size the list has now is
+    /// known to fit.
+    fn backing_array(&mut self, source: &Value) -> Result<Option<BackingArray>, NativeError> {
+        let mut at = expect_ref(source).cloned().unwrap_or_default();
+        let mut offset = 0;
+        for _ in 0..MAX_SUPERCLASS_WALK {
+            let Some(link) = self.host.sub_list_link(&at) else {
+                break;
+            };
+            offset += link.offset();
+            at = link.parent().to_owned();
+        }
+        let list = crate::jar_object::stored_value(&at);
+        if !self
+            .host_collection_class(&list)
+            .is_some_and(|class| crate::mod_count::array_backed(&class))
+        {
+            return Ok(None);
+        }
+        let size = self.collection_elements(&list)?.len();
+        Ok(Some(BackingArray {
+            offset,
+            room: size,
+            peak_before: self.host.replace_peak_size(&at, size),
+            marker: at,
+            left: false,
+        }))
+    }
+
+    /// Reads the array's `seen` range again after a change of the list. A
+    /// removal leaves null past the end. After any larger size, or a call
+    /// that resizes the array itself, the list may or may not still be in
+    /// it, so the elements the predicate gets from here on are counted.
+    fn reread_array(
+        &mut self,
+        source: &Value,
+        array: &mut BackingArray,
+        seen: &mut [Value],
+    ) -> Result<(), NativeError> {
+        if array.left {
+            return Ok(());
+        }
+        if self.host.peak_size(&array.marker) > array.room {
+            array.left = true;
+            return self.count_list_member(source, "removeIf", "(Ljava/util/function/Predicate;)Z");
+        }
+        let list = crate::jar_object::stored_value(&array.marker);
+        let elements = self.collection_elements(&list)?;
+        for (index, slot) in seen.iter_mut().enumerate() {
+            *slot = elements
+                .get(array.offset + index)
+                .cloned()
+                .unwrap_or(Value::Ref(None));
+        }
+        Ok(())
+    }
+
     /// `ArrayList.removeIf` / `ArrayList$SubList.removeIf` / `Vector.bulkRemove`
     /// (`snapshot = false`: reads and compacts live `elementData`, so a
     /// non-structural `set` made inside the predicate is seen by later steps
@@ -825,34 +1131,40 @@ impl<H: Host> Runtime<'_, H> {
         let end = initial.len();
         let mut doomed = vec![false; end];
         let mut first = end;
-        for index in 0..end {
-            let element = if snapshot || self.mod_stamp(&root) != expected {
-                initial[index].clone()
-            } else {
-                self.collection_elements(source)?
-                    .get(index)
-                    .cloned()
-                    .unwrap_or_else(|| initial[index].clone())
-            };
-            if self.predicate_holds(predicate, &element)? {
-                doomed[index] = true;
-                first = index;
+        let mut array = if snapshot {
+            None
+        } else {
+            self.backing_array(source)?
+        };
+        let mut seen = initial.clone();
+        let mut tested = Ok(());
+        for (index, doomed) in doomed.iter_mut().enumerate() {
+            tested = (|| {
+                if !snapshot && self.mod_stamp(&root) == expected {
+                    let live = self.collection_elements(source)?;
+                    if live.len() == end {
+                        seen = live;
+                    }
+                } else if let Some(array) = &mut array {
+                    self.reread_array(source, array, &mut seen)?;
+                }
+                if self.predicate_holds(predicate, &seen[index])? {
+                    *doomed = true;
+                    first = first.min(index);
+                }
+                Ok::<(), NativeError>(())
+            })();
+            if tested.is_err() {
                 break;
             }
         }
-        for index in first.saturating_add(1)..end {
-            let element = if snapshot || self.mod_stamp(&root) != expected {
-                initial[index].clone()
-            } else {
-                self.collection_elements(source)?
-                    .get(index)
-                    .cloned()
-                    .unwrap_or_else(|| initial[index].clone())
-            };
-            if self.predicate_holds(predicate, &element)? {
-                doomed[index] = true;
-            }
+        // A `removeIf` around this one still needs what it saw.
+        if let Some(array) = &array {
+            let now = self.host.peak_size(&array.marker);
+            self.host
+                .replace_peak_size(&array.marker, now.max(array.peak_before));
         }
+        tested?;
         // A resize no tracked member made is a change too.
         if self.resized(source, FailFast::ArrayList, &structure)? {
             return Err(concurrent_modification());
@@ -1089,6 +1401,8 @@ impl<H: Host> Runtime<'_, H> {
                         descending: true,
                     }),
                     fastutil: false,
+                    skip: None,
+                    queue: None,
                 },
             );
         }
@@ -1276,6 +1590,8 @@ impl<H: Host> Runtime<'_, H> {
                     name: "next".into(),
                     descriptor: "()Ljava/lang/Object;".into(),
                 };
+                let mut done = 0;
+                let mut mark = self.walk_mark(&guard.source);
                 loop {
                     let more =
                         match self.invoke_iteration_guard(&has_next, 0xb9, Some(iterator), &[])? {
@@ -1290,7 +1606,22 @@ impl<H: Host> Runtime<'_, H> {
                             Some(element) => element,
                             None => self.host.host_iterator_next(&marker)?,
                         };
-                    self.run_functional(ACCEPT, action, &[element])?;
+                    let ran = self.run_functional(ACCEPT, action, &[element]);
+                    if guard.queue.is_some() {
+                        done += 1;
+                        let thrown = ran.is_err();
+                        let source = guard.source.clone();
+                        self.queue_walked(
+                            r,
+                            &source,
+                            guard.expected,
+                            &marker,
+                            done,
+                            thrown,
+                            &mut mark,
+                        )?;
+                    }
+                    ran?;
                 }
             }
         }

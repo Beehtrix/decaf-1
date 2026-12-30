@@ -235,7 +235,6 @@ fn changes_that_undo_themselves_still_throw() {
             ("clearRefill", "12CME[1, 2, 3, 4]"),
             ("iteratorAddRemove", "12CME[1, 2, 3, 4]"),
             ("forEachAddRemove", "12CME[1, 2, 3, 4]"),
-            ("removeIfAddRemove", "CME[1, 2, 3, 4]"),
             ("linkedAddRemoveLast", "12CME[1, 2, 3, 4]"),
             ("linkedForEachAddRemoveLast", "12CME[1, 2, 3, 4]"),
             ("vectorAddAllEmpty", "12CME[1, 2, 3, 4]"),
@@ -244,6 +243,16 @@ fn changes_that_undo_themselves_still_throw() {
             ("unmodifiableLoop", "12CME"),
         ],
     );
+}
+
+/// A `removeIf` predicate that grows the list may move it to another array,
+/// so the elements it gets after that are counted.
+#[test]
+fn remove_if_over_a_list_that_may_have_moved_is_counted() {
+    let fixture = fixture("remove-if-over-a-moved-list-is-counted");
+    let mut host = fixture.jar.seed_host(StdHost::new());
+    fixture.text_on(&mut host, "removeIfAddRemove");
+    assert!(host.unknown_host_call_count() > 0);
 }
 
 /// `set` and a `remove` that finds nothing move no `modCount`, nor does

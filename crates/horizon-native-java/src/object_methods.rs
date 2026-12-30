@@ -123,7 +123,7 @@ fn keeps_object_members(owner: &str) -> bool {
 /// A generated record member's `invokedynamic` index: javac compiles a
 /// record's implicit `equals`/`hashCode`/`toString` to `aload_0 [aload_1]
 /// invokedynamic #i 0 0 <return>`, with `ObjectMethods.bootstrap` behind `#i`.
-fn generated_record_site(file: &ClassFile, name: &str, descriptor: &str) -> Option<u16> {
+pub(crate) fn generated_record_site(file: &ClassFile, name: &str, descriptor: &str) -> Option<u16> {
     let code = file.method(name, descriptor)?.code.as_deref()?;
     let rest = code.strip_prefix(&[0x2a])?;
     let rest = rest.strip_prefix(&[0x2b]).unwrap_or(rest);
@@ -284,7 +284,7 @@ impl<H: Host> Runtime<'_, H> {
     }
 
     /// A record field's value, read as the bootstrap's getter handle reads it.
-    fn record_field(&self, receiver: &Value, field: &MethodRef) -> Value {
+    pub(crate) fn record_field(&self, receiver: &Value, field: &MethodRef) -> Value {
         instance_field_key(receiver, field)
             .and_then(|key| self.fields.get(&key).cloned())
             .unwrap_or_else(|| Value::default_for(&field.descriptor))
@@ -599,6 +599,9 @@ impl<H: Host> Runtime<'_, H> {
     pub(crate) fn java_equals(&mut self, a: &Value, b: &Value) -> Result<bool, NativeError> {
         crate::unknown_observation::value(&*self.host, a)?;
         crate::unknown_observation::value(&*self.host, b)?;
+        if let Some(equal) = self.unknown_contents_equals(a, b)? {
+            return Ok(equal);
+        }
         if self.has_any_uncertain_collection() && self.count_uncertain_equals(a, b)? {
             return Ok(false);
         }
@@ -788,8 +791,8 @@ impl<H: Host> Runtime<'_, H> {
                 )? {
                     return Ok(equal);
                 }
-                if self.host_collection_kind(a) == Some(CollectionKind::List) {
-                    if self.host_collection_kind(b) == Some(CollectionKind::List) {
+                if self.compares_as_list(a) {
+                    if self.compares_as_list(b) {
                         return self.list_equals(a, b);
                     }
                     if *b == Value::Ref(None)
@@ -823,6 +826,12 @@ impl<H: Host> Runtime<'_, H> {
                 // `File.equals`: the same path text (`UnixFileSystem.compare`).
                 if let Some(path) = self.file_path(a) {
                     return Ok(self.file_path(b) == Some(path));
+                }
+                // `AbstractMap.equals` between two host maps whose keys and values
+                // the host compares as Java does (`list_equality.rs`).
+                if let (Some(left), Some(right)) = (self.exact_map_rows(a), self.exact_map_rows(b))
+                {
+                    return Ok(left == right);
                 }
                 // A JDK object a jar built (`new BigDecimal(..)`), or a jar object whose chain
                 // leaves the jar at a JDK class: identity only where Java 25's table shows the
@@ -1051,6 +1060,10 @@ impl<H: Host> Runtime<'_, H> {
             return Ok(true);
         }
         if *a == Value::Ref(None) {
+            return Ok(false);
+        }
+        // No buffer or coder equals `null`; comparing two of them is not modelled.
+        if *b == Value::Ref(None) && crate::charset_coder::is_coder_or_buffer(a) {
             return Ok(false);
         }
         let is_kotlin_collection = |value: &Value| {
@@ -1733,7 +1746,10 @@ impl<H: Host> Runtime<'_, H> {
             let equal = self.java_equals(receiver, other)?;
             return Ok(Some(Value::Int(i32::from(equal))));
         }
-        self.invoke_list_equality(r, opcode, receiver, args)
+        if let Some(answer) = self.invoke_list_equality(r, opcode, receiver, args)? {
+            return Ok(Some(answer));
+        }
+        self.invoke_content_search(r, opcode, receiver, args)
     }
 }
 
@@ -1855,6 +1871,13 @@ impl<H: Host> Runtime<'_, H> {
         } else {
             None
         }
+    }
+
+    /// Whether a host collection is a `List` to `equals`: queues and deques are
+    /// listed with the lists for their order, but keep `Object.equals`.
+    pub(crate) fn compares_as_list(&self, value: &Value) -> bool {
+        self.host_collection_kind(value) == Some(CollectionKind::List)
+            && self.equality_contract(value) != Some(Contract::Identity)
     }
 
     /// Whether a host collection is a list, a set or a map.

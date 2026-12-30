@@ -364,7 +364,13 @@ fn fastutil_sorted_entry_set_leaves_the_rest_counted() {
             "COPY.fastutil-ctor",
             vec![iterator.clone()],
         ),
-        ("copyArraysCtor", "COPY.arrays-ctor", vec![iterator.clone()]),
+        // The arrays are not read, so the constructor itself is counted, and the program
+        // stops there, before it iterates.
+        (
+            "copyArraysCtor",
+            "COPY.arrays-ctor",
+            vec!["it/unimi/dsi/fastutil/objects/Object2BooleanLinkedOpenHashMap#<init>([Ljava/lang/Object;[Z)V".into()],
+        ),
         ("capacityCtor", "COPY.capacity-ctor", vec![iterator.clone()]),
         ("jarClassKeys", "KEYS.jar-class", vec![iterator.clone()]),
         ("boxedKeys", "KEYS.boxed", vec![iterator]),

@@ -1,0 +1,163 @@
+quiet=fill:null:null -> null / null
+quietMessage=fill:null:null -> m / null
+quietCause=fill:null:null toString toString -> T / T
+quietWritable=fill:null:null -> m / null
+quietNotWritable=-> m / null
+quietState=fill -> m / java.lang.Error: c
+fillCallsSuper=true -> m / null
+fillBeforeNullCheck=fill -> threw java.lang.NullPointerException
+initCauseNotCalled=-> s / null
+fillThrows=-> threw java.lang.IllegalStateException: no stack
+initCauseOverridden=init:java.lang.Error: c -> java.lang.Error: c / java.lang.Error: c
+setAdd=add:x add:y -> [y!, x!]
+setAddAll=addAll:2:0 -> [x, y]
+setNull=-> threw java.lang.NullPointerException: Cannot invoke "java.util.Collection.size()" because "c" is null
+linkedSetAdd=add:x add:y -> [x, y]
+treeSetAdd=add:x add:y -> [x, y]
+treeMapPut=put:k -> {k=v!}
+hashtablePut=put:k -> {k=v}
+hashtableBoth=putAll put:k -> {k=v}
+hashtablePutSaidSmallest=size put:a put:b put:c put:d put:e put:f -> {b=v, a=v, f=v, e=v, d=v, c=v}
+hashtablePutSaidLargest=size put:a put:b put:c put:d put:e put:f -> {b=v, a=v, f=v, e=v, d=v, c=v}
+hashtablePutSaidQuarter=size put:a put:b put:c put:d put:e put:f -> {b=v, a=v, f=v, e=v, d=v, c=v}
+weakPutTwelve=put:k985 put:k588 put:k847 put:k313 put:k254 put:k904 put:k434 put:k606 put:k978 put:k748 put:k569 put:k473 -> {k313=v, k606=v, k847=v, k985=v, k569=v, k978=v, k748=v, k254=v, k434=v, k904=v, k473=v, k588=v}
+concurrentSuperTwelve=putAll -> {k606=v, k847=v, k748=v, k904=v, k473=v, k254=v, k985=v, k588=v, k313=v, k434=v, k569=v, k978=v}
+hashtablePutTwelve=put:k985 put:k588 put:k847 put:k313 put:k254 put:k904 put:k434 put:k606 put:k978 put:k748 put:k569 put:k473 -> {k978=v, k254=v, k904=v, k313=v, k606=v, k473=v, k569=v, k434=v, k985=v, k588=v, k748=v, k847=v}
+concurrentPlainPut=-> {k92=v, k62=v, k34=v}
+concurrentSubclassPut=-> {k92=v, k62=v, k34=v}
+concurrentPlainCopy=-> {k34=v, k92=v, k62=v}
+weakPutColliding=put:k985 put:k588 put:k847 put:k313 put:k254 put:k904 put:k434 put:k606 put:k978 put:k748 put:k569 put:k473 put:k317 put:k263 -> {k606=v, k569=v, k904=v, k588=v, k313=v, k847=v, k985=v, k317=v, k978=v, k748=v, k263=v, k254=v, k434=v, k473=v}
+concurrentSuperThree=putAll -> {k34=v, k92=v, k62=v}
+concurrentSuperColliding=putAll -> {k606=v, k847=v, k748=v, k904=v, k473=v, k263=v, k254=v, k985=v, k588=v, k313=v, k434=v, k569=v, k978=v, k317=v}
+concurrentEachThree=-> {k34=v, k92=v, k62=v}
+concurrentSuperTwenty=putAll -> {a=v, b=v, c=v, d=v, e=v, f=v, g=v, h=v, i=v, j=v, k=v, l=v, m=v, n=v, o=v, p=v, q=v, r=v, s=v, t=v}
+treeMapPutSizeAsked=size put:a put:b put:c put:d put:e put:f -> {a=v!, b=v!, c=v!, d=v!, e=v!, f=v!}
+concurrentPutSizeAsked=size putAll:{a=v, b=v, c=v, d=v, e=v, f=v} -> {a=v, b=v, c=v, d=v, e=v, f=v}
+hashtableCopySix=-> {f=v, e=v, d=v, c=v, b=v, a=v}
+hashtableSubclassSix=-> {f=v, e=v, d=v, c=v, b=v, a=v}
+weakPutSizeAsked=size size put:a put:b put:c put:d put:e put:f -> {a=v, c=v, b=v, e=v, d=v, f=v}
+weakPutSizeClaimed=size size put:a put:b put:c put:d put:e put:f -> {a=v, c=v, b=v, e=v, d=v, f=v}
+hashtablePutSix=put:a put:b put:c put:d put:e put:f -> {f=v, e=v, d=v, c=v, b=v, a=v}
+hashtableBothSix=putAll put:a put:b put:c put:d put:e put:f -> {f=v, e=v, d=v, c=v, b=v, a=v}
+hashtablePutTwenty=put:a put:b put:c put:d put:e put:f put:g put:h put:i put:j put:k put:l put:m put:n put:o put:p put:q put:r put:s put:t -> {t=v, s=v, r=v, q=v, p=v, o=v, n=v, m=v, l=v, k=v, j=v, i=v, h=v, g=v, f=v, e=v, d=v, c=v, b=v, a=v}
+hashtablePutSizeAsked=size put:a put:b put:c put:d put:e put:f -> {f=v, e=v, d=v, c=v, b=v, a=v}
+hashtablePutSizeClaimed=size put:a put:b put:c put:d put:e put:f -> {f=v, e=v, d=v, c=v, b=v, a=v}
+weakPutSix=put:a put:b put:c put:d put:e put:f -> {a=v, c=v, b=v, e=v, d=v, f=v}
+weakPutTwenty=put:a put:b put:c put:d put:e put:f put:g put:h put:i put:j put:k put:l put:m put:n put:o put:p put:q put:r put:s put:t -> {p=v, q=v, r=v, s=v, t=v, i=v, h=v, k=v, j=v, m=v, l=v, o=v, n=v, a=v, c=v, b=v, e=v, d=v, g=v, f=v}
+treeSetSorted=-> [x, y]
+treeSetKeys=-> [k]
+treeSetOtherOrder=add:y add:x -> [x, y]
+treeMapSorted=-> {k=v}
+hashtablePutAllLater=put:k -> {k=v}
+weakPut=put:k -> {k=v}
+skipMapPut=put:k -> {k=v}
+concurrentPutAll=putAll:{k=v} -> {k=v}
+linkedListAddAll=addAll:[x, y] -> [x, y]
+linkedListNull=addAll:null -> []
+linkedListAddAllAt=addAll@0 -> [x, y]
+arrayDequeAddLast=addLast:x addLast:y -> [x, y]
+arrayListCallsNone=-> [x, y]
+hashMapCallsNone=-> {k=v}
+causeText=toString -> T
+causeTextNull=toString -> null
+causeThroughSuper=toString -> T
+causeWithMessage=-> m
+causeNull=-> null / null
+causeFails=-> threw java.lang.IllegalStateException: no text
+detailText=toString -> D / null
+detailThrowable=toString -> T
+detailValues=-> nulls5truec71.51.0E-5
+unchecked=-> java.io.IOException: i / java.io.IOException: i
+uncheckedNull=-> threw java.lang.NullPointerException
+invocationTarget=-> null / java.lang.Error: b
+undeclared=-> m / java.lang.Error: b
+initializerError=-> null / java.lang.Error: b
+indexTexts=-> Array index out of range: 3,Index out of range: 4,String index out of range: -5
+formatTexts=-> Conversion = 'q',Flags = '-',Format specifier '%s',2,Conversion = c, Flags = #
+formatNull=-> threw java.lang.NullPointerException
+fileTexts=-> f -> o: r,f: r,r,f
+uriTexts=-> why at index 2: in,why: in
+uriIndex=-> threw java.lang.IllegalArgumentException
+queueCapacities=-> threw java.lang.IllegalArgumentException; -> threw java.lang.IllegalArgumentException; -> threw java.lang.IllegalArgumentException; -> threw java.lang.IllegalArgumentException; -> 0; 
+queueCopies=-> threw java.lang.IllegalArgumentException; -> threw java.lang.NullPointerException; -> threw java.lang.IllegalArgumentException; -> threw java.lang.NullPointerException; -> [x, y]; 
+mapCapacities=-> threw java.lang.IllegalArgumentException: Illegal Capacity: -1; -> threw java.lang.IllegalArgumentException: Illegal Load: 0.0; -> threw java.lang.IllegalArgumentException: expectedMaxSize is negative: -1; -> threw java.lang.IllegalArgumentException: Illegal Initial Capacity: -1; -> threw java.lang.IllegalArgumentException: Illegal Load factor: NaN; -> threw java.lang.IllegalArgumentException; -> threw java.lang.IllegalArgumentException; 
+nullCopies=-> threw java.lang.NullPointerException: Cannot invoke "java.util.Collection.toArray()" because "c" is null; -> threw java.lang.NullPointerException: Cannot invoke "java.util.Collection.size()" because "c" is null; -> threw java.lang.NullPointerException: Cannot invoke "java.util.Map.size()" because "m" is null; -> threw java.lang.NullPointerException: Cannot invoke "java.util.Map.size()" because "map" is null; -> threw java.lang.NullPointerException: Cannot invoke "java.util.SortedSet.comparator()" because "s" is null; -> threw java.lang.NullPointerException: Cannot invoke "java.util.Collection.toArray()" because "c" is null; -> threw java.lang.NullPointerException: Cannot invoke "java.util.Map.size()" because "m" is null; -> threw java.lang.NullPointerException: Cannot read the array length because "toCopyIn" is null; 
+nullComparator=-> a
+streams=-> threw java.lang.IllegalArgumentException: Negative initial size: -1; -> threw java.lang.NullPointerException; -> threw java.lang.IllegalArgumentException: Negative buffer size; -> threw java.lang.NullPointerException; -> threw java.lang.IllegalArgumentException: Buffer size <= 0; -> threw java.lang.IllegalArgumentException: Buffer size <= 0; -> threw java.lang.NullPointerException; -> threw java.lang.NullPointerException; 
+charsets=-> threw java.lang.NullPointerException; -> threw java.lang.NullPointerException: charsetName; -> threw java.io.UnsupportedEncodingException: no charset; -> true; -> threw java.lang.NullPointerException: Null output stream; -> threw java.io.UnsupportedEncodingException: ?; -> threw java.io.UnsupportedEncodingException: ; 
+charsetCaught=-> caught
+decimals=-> threw java.lang.NullPointerException: Cannot invoke "String.toCharArray()" because "val" is null
+referenceText=toString -> T
+referenceRejects=-> threw java.lang.IllegalArgumentException
+referenceSorts=-> [a, b, c]
+referenceMessage=-> null / java.lang.Error: b
+skipSetMixedThenNull=-> threw java.lang.ClassCastException: class java.lang.String cannot be cast to class java.lang.Integer (java.lang.String and java.lang.Integer are in module java.base of loader 'bootstrap')
+skipSetPlainThenNull=-> threw java.lang.ClassCastException: class demo.Probe$SkPlain cannot be cast to class java.lang.Comparable (demo.Probe$SkPlain is in unnamed module of loader 'app'; java.lang.Comparable is in module java.base of loader 'bootstrap')
+skipSetNullFirst=-> threw java.lang.NullPointerException
+skipMapMixedThenNull=-> threw java.lang.ClassCastException: class java.lang.String cannot be cast to class java.lang.Integer (java.lang.String and java.lang.Integer are in module java.base of loader 'bootstrap')
+skipMapHiddenNull=entrySet -> {a=1}
+skipSetSortedCopyAdding=add a add b -> [a, b]
+skipSetSortedCopyComparator=comparator -> [c, b, a]
+sortedCopy=-> 1
+unknownCharset=-> true
+priorityNullElement=-> threw java.lang.NullPointerException: Cannot read field "value" because "anotherString" is null
+sortedSourceComparator=ordered -> [c, a]
+otherIteratorCopy=-> [z]
+unorderedCopy=-> 1
+unorderedOverflow=-> threw java.lang.IllegalArgumentException
+detailTextFirst=toString fill toString -> N / N
+causeTextFirst=toString fill toString -> N / N
+causeSetInFill=-> m / java.lang.Error: set
+causeNulledByNotFound=-> m / null
+causeNulledByNaming=-> null
+causeSetTwice=-> threw java.lang.IllegalStateException: Can't overwrite cause with java.lang.Error: t
+bracesInArgument=-> Conversion = x, Flags = {1}
+parsedDataText=toString -> m
+xmlParse=-> XML Parse Exception.XML Parse Exception: m
+saxMessage=-> m
+saxText=-> org.xml.sax.SAXParseException; m
+saxPosition=-> m
+delayNullElement=-> threw java.lang.NullPointerException
+delayOffer=offer -> 1
+concurrentNullValue=-> threw java.lang.NullPointerException
+skipListNullKey=-> threw java.lang.NullPointerException
+hashtableNullValue=-> threw java.lang.NullPointerException
+emptyIdentitySource=-> 0
+emptySortedSource=-> 0
+dequeAddLast=-> [x]
+xmlCauseKept=kept
+saxSubclassText=demo.Probe$PositionedpublicId: p; systemId: s; lineNumber: 3; columnNumber: 4; m
+skipListPutNull=threw
+saxSuperText=demo.Probe$RestatedpublicId: p; systemId: s; lineNumber: 3; columnNumber: 4; m
+lastShowing=forEach addLast:only -> [only]
+plainShowing=forEach -> [first, only, last] 3
+lastEachOnly=forEach addLast:x addLast:y addLast:last -> [first, x, y, last] 4
+plainEachOnly=forEach -> [x, y]
+lastEachNull=forEach addLast:x addLast:null -> threw java.lang.NullPointerException
+plainEachNull=forEach -> threw java.lang.NullPointerException
+lastIteratorOnly=addLast:a -> [a]
+plainIteratorOnly=-> [a]
+lastLinkedShowing=iterator addLast:z -> [z]
+plainLinkedShowing=iterator -> [z]
+lastMeasured=size addLast:b addLast:a -> [b, a]
+plainMeasured=size -> [b, a]
+lastOwn=size iterator addLast:o addLast:p -> [o, p]
+plainOwn=size iterator -> [first, o, p, last] 4
+referenceShowing=forEach -> [only]
+setAddMeasured=size add:b add:a -> [a, b]
+setAddAllMeasured=size addAll -> [b, a]
+lastLinkedListing=listIterator addLast:z -> [z]
+plainLinkedListing=listIterator -> [z]
+lastVectorIterator=addLast:a -> [a]
+plainVectorIterator=-> [a]
+lastUnchanged=addLast:b addLast:a -> [b, a]
+plainUnchanged=-> [first, b, a, last] 4
+lastViewShowing=forEach addLast:only -> [only]
+setAddShowing=iterator add:z -> [z]
+lastFromLists=addLast:b addLast:a addLast:c addLast:b addLast:a addLast:c addLast:b addLast:a addLast:c addLast:b addLast:a addLast:c addLast:b addLast:a addLast:c addLast:b addLast:a addLast:b addLast:a addLast:a addLast:c addLast:s -> [b, a, c][b, a, c][b, a, c][b, a, c][b, a, c][b, a][b, a][a, c][][s]
+lastFromQueuesAndSorted=addLast:b addLast:a addLast:c addLast:a addLast:b addLast:c addLast:b addLast:a addLast:c addLast:b addLast:a addLast:c addLast:b addLast:a addLast:c addLast:a addLast:b addLast:c addLast:b addLast:a addLast:c addLast:a addLast:b addLast:1 addLast:2 -> [b, a, c][a, b, c][b, a, c][b, a, c][b, a, c][a, b, c][b, a, c][a, b][1, 2]
+lastFromSubclasses=addLast:b addLast:a addLast:c addLast:a addLast:b addLast:c addLast:b addLast:a addLast:c get addLast:i0 get addLast:i1 -> [b, a, c][a, b, c][b, a, c][i0, i1]
+plainFromSubclasses=get get -> [b, a, c][a, b, c][b, a, c][i0, i1]
+plainRefusing=-> threw java.lang.IllegalStateException: closed
+heapOrderedEach=-> acbd
+heapOrderedCopy=-> [a, c, b, d]

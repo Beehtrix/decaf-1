@@ -237,6 +237,46 @@ impl<H: Host> Runtime<'_, H> {
         Ok(())
     }
 
+    /// `AbstractMap.putAll`: `put` on `this`, named by `owner`, for each of
+    /// `m`'s entries.
+    pub(crate) fn put_each(
+        &mut self,
+        owner: &str,
+        this: &Value,
+        m: &Value,
+    ) -> Result<Value, NativeError> {
+        let entries = self.call_virtual(
+            Site::Interface,
+            MAP,
+            "entrySet",
+            "()Ljava/util/Set;",
+            m,
+            &[],
+        )?;
+        let i = self.call_virtual(
+            Site::Interface,
+            "java/util/Set",
+            "iterator",
+            "()Ljava/util/Iterator;",
+            &entries,
+            &[],
+        )?;
+        while self.has_next(&i)? {
+            let e = self.next(&i)?;
+            let key = self.entry_part(&e, "getKey")?;
+            let value = self.entry_part(&e, "getValue")?;
+            self.call_virtual(
+                Site::Virtual,
+                owner,
+                "put",
+                BODIES[5].2,
+                this,
+                &[key, value],
+            )?;
+        }
+        Ok(Value::Void)
+    }
+
     /// An `AbstractMap` or entry member, or a `Map` default.
     pub(super) fn map_body(
         &mut self,
@@ -324,32 +364,7 @@ impl<H: Host> Runtime<'_, H> {
                     None => Ok(Value::Ref(None)),
                 }
             }
-            (ABSTRACT_MAP, "putAll") => {
-                let m = arg(0);
-                let entries = self.call_virtual(
-                    Site::Interface,
-                    MAP,
-                    "entrySet",
-                    "()Ljava/util/Set;",
-                    &m,
-                    &[],
-                )?;
-                let i = self.call_virtual(
-                    Site::Interface,
-                    "java/util/Set",
-                    "iterator",
-                    "()Ljava/util/Iterator;",
-                    &entries,
-                    &[],
-                )?;
-                while self.has_next(&i)? {
-                    let e = self.next(&i)?;
-                    let key = self.entry_part(&e, "getKey")?;
-                    let value = self.entry_part(&e, "getValue")?;
-                    self.call_virtual(own, ABSTRACT_MAP, "put", BODIES[5].2, this, &[key, value])?;
-                }
-                Ok(Value::Void)
-            }
+            (ABSTRACT_MAP, "putAll") => self.put_each(ABSTRACT_MAP, this, &arg(0)),
             (ABSTRACT_MAP, "clear") => {
                 let entries = self.call_virtual(
                     own,

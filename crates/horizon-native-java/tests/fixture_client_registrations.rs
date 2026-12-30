@@ -29,7 +29,7 @@ const API_STUBS: &[(&str, &str)] = &[
     ),
     (
         "net/minecraft/network/codec/StreamCodec.java",
-        r#"package net.minecraft.network.codec; public class StreamCodec<A, T> {}"#,
+        r#"package net.minecraft.network.codec; public interface StreamCodec<A, T> {}"#,
     ),
     (
         "net/fabricmc/fabric/api/particle/v1/FabricParticleTypes.java",

@@ -251,6 +251,74 @@ pub(crate) enum FinalStaticPut {
     Unknown,
 }
 
+/// Where the field of a static `@Accessor` lives
+/// ([`Runtime::resolve_static_accessor`]).
+#[derive(Debug)]
+pub(crate) enum StaticAccessorField {
+    /// The target's own lookup answers, for the field of this name.
+    Own(String),
+    /// A static Mixin merged into the target. `slot` holds it, `declaring` has its
+    /// `ConstantValue`, and `init` is the class the access initializes. Java refuses a
+    /// write unless `writable`.
+    Merged {
+        slot: MethodRef,
+        declaring: String,
+        init: String,
+        writable: bool,
+    },
+    /// No exact answer: the access is counted and has no effect.
+    Unresolved,
+}
+
+/// Whether an accessor naming `wanted` selects a field named `name`: Mixin compares the
+/// two ignoring case (`getId` reads `ID`).
+fn accessor_names_field(wanted: &str, name: &str) -> bool {
+    wanted.chars().count() == name.chars().count()
+        && wanted.chars().zip(name.chars()).all(|(a, b)| {
+            a == b || a.to_uppercase().eq(b.to_uppercase()) || a.to_lowercase().eq(b.to_lowercase())
+        })
+}
+
+/// Whether the `<clinit>` of `class` can assign its own static `slot` names: it stores
+/// it, or calls into its class, which may.
+fn initializer_may_assign(class: &ClassFile, slot: &MethodRef) -> bool {
+    let Some(code) = class
+        .method("<clinit>", "()V")
+        .and_then(|method| method.code.as_ref())
+    else {
+        return false;
+    };
+    let mut pc = 0;
+    while pc < code.len() {
+        let index = || {
+            code.get(pc + 1..pc + 3)
+                .map(|bytes| u16::from_be_bytes([bytes[0], bytes[1]]))
+        };
+        let assigns = match code[pc] {
+            0xb3 => index()
+                .and_then(|index| class.field_ref(index).ok())
+                .is_none_or(|field| {
+                    field.owner == class.name
+                        && field.name == slot.name
+                        && field.descriptor == slot.descriptor
+                }),
+            0xb6..=0xb9 => index()
+                .and_then(|index| class.method_ref(index).ok())
+                .is_none_or(|method| method.owner == class.name),
+            0xba => true,
+            _ => false,
+        };
+        let Some(length) = crate::runtime::reference_identity::instruction_length(code, pc) else {
+            return true;
+        };
+        if assigns {
+            return true;
+        }
+        pc += length;
+    }
+    false
+}
+
 /// Detailed member breakdown of one `@Mixin` class.
 #[derive(Debug, Clone)]
 struct MixinClassDetails {
@@ -262,6 +330,7 @@ struct MixinClassDetails {
     added_instance_fields: BTreeSet<(String, String)>,
     shadow_fields: BTreeSet<(String, String)>,
     static_shadow_fields: BTreeMap<(String, String), StaticShadowField>,
+    mutable_setters: BTreeSet<(String, String)>,
     added_methods: Vec<MethodRef>,
     added_public_methods: BTreeSet<(String, String)>,
     /// `(name, descriptor)` of every shadow method → the target method name it stands for
@@ -305,6 +374,9 @@ struct MixinClassMeta {
     added_instance_fields: BTreeSet<(String, String)>,
     shadow_fields: BTreeSet<(String, String)>,
     static_shadow_fields: BTreeMap<(String, String), StaticShadowField>,
+    /// `(field name, descriptor)` of every static `@Mutable @Accessor` setter: Mixin
+    /// clears the field's `ACC_FINAL` when it generates one, for every writer.
+    mutable_setters: BTreeSet<(String, String)>,
     shadow_methods: BTreeMap<(String, String), String>,
     has_initializer: bool,
     extends_game_class: bool,
@@ -1272,6 +1344,7 @@ fn inspect_mixin_class<'a>(
     added_fields.sort_by(|a, b| (&a.name, &a.descriptor).cmp(&(&b.name, &b.descriptor)));
 
     let mut added_methods = Vec::new();
+    let mut mutable_setters = BTreeSet::new();
     let mut added_public_methods = BTreeSet::new();
     let mut shadow_methods = BTreeMap::new();
     for method in &class.methods {
@@ -1295,6 +1368,16 @@ fn inspect_mixin_class<'a>(
                 a.descriptor == crate::runtime::MIXIN_ACCESSOR_DESCRIPTOR
                     || a.descriptor == crate::runtime::MIXIN_INVOKER_DESCRIPTOR
             });
+        if method.is_static()
+            && method
+                .annotations
+                .iter()
+                .any(|a| a.descriptor == MIXIN_MUTABLE_DESCRIPTOR)
+            && let Some(plan) = resolve_mixin_accessor(class, method)
+            && plan.kind == crate::runtime::MixinAccessorKind::Setter
+        {
+            mutable_setters.insert((plan.target.name, plan.target.descriptor));
+        }
         if is_shadow || (!is_accessor && method.access & ACC_ABSTRACT != 0) {
             shadow_methods.insert(
                 (method.name.to_string(), method.descriptor.to_string()),
@@ -1364,6 +1447,7 @@ fn inspect_mixin_class<'a>(
         added_instance_fields,
         shadow_fields,
         static_shadow_fields,
+        mutable_setters,
         added_methods,
         added_public_methods,
         shadow_methods,
@@ -1435,7 +1519,7 @@ fn bytecode_puts_field(
 }
 
 /// Compute the next PC after the JVM instruction at `pc`, or `None` on malformed bytecode.
-fn next_instruction_pc(code: &[u8], pc: usize) -> Option<usize> {
+pub(crate) fn next_instruction_pc(code: &[u8], pc: usize) -> Option<usize> {
     let op = *code.get(pc)?;
     let step = match op {
         // 1-byte opcodes (no operands)
@@ -2490,6 +2574,242 @@ impl<H: Host> Runtime<'_, H> {
         }
     }
 
+    /// Where the field of a static `@Accessor` lives; `field` names it on the accessor's
+    /// target. Mixin generates the accessor after it has merged every mixin's fields, and
+    /// takes the first field of the descriptor whose name matches
+    /// ([`accessor_names_field`]): the target's own, then the merged ones in apply order.
+    ///
+    /// The statics several mixins merge under one name are one slot: the first one's field
+    /// stays, and each later one is renamed, discarded or taken for it. Java runs every
+    /// one's `<clinit>` as part of the target's initialization. The runtime does that for
+    /// the single-target mixins of a jar class, and runs the first one's for a
+    /// single-target mixin of a game class, so any other initializer that can assign the
+    /// field leaves no exact answer. A multi-target mixin has one slot on each target.
+    #[inline(never)]
+    pub(crate) fn resolve_static_accessor(&self, field: &MethodRef) -> StaticAccessorField {
+        let target = &field.owner;
+        let own = || StaticAccessorField::Own(field.name.clone());
+        let selects = |declared: &crate::runtime::Field| {
+            declared.descriptor == field.descriptor
+                && accessor_names_field(&field.name, &declared.name)
+        };
+        if let Some(file) = self.class(target) {
+            if let Some(declared) = file.fields.iter().find(|declared| selects(declared)) {
+                // Mixin rejects a static accessor of an instance field.
+                return if declared.is_static() {
+                    StaticAccessorField::Own(declared.name.to_string())
+                } else {
+                    StaticAccessorField::Unresolved
+                };
+            }
+        } else if self.listed_field(field).is_some() {
+            // The game's own field comes first, however the accessor spells it.
+            return own();
+        }
+        let index = self.runtime_mixin_index();
+        let mut merged: Vec<(String, (String, u16))> = self
+            .mixins_applied_to_target(target)
+            .into_iter()
+            .filter_map(|mixin| {
+                let shadows = index.meta.get(&mixin).map(|meta| &meta.shadow_fields);
+                let declared = self.class(&mixin)?.fields.iter().find(|declared| {
+                    selects(declared)
+                        && !shadows.is_some_and(|shadows| {
+                            shadows.contains(&(
+                                declared.name.to_string(),
+                                declared.descriptor.to_string(),
+                            ))
+                        })
+                })?;
+                Some((mixin, (declared.name.to_string(), declared.access)))
+            })
+            .collect();
+        let exact = self.sort_in_apply_order(&mut merged);
+        let Some((declaring, (name, access))) = merged.first() else {
+            // A jar target without the field: Mixin finds no candidate.
+            let missing = self.class(target).is_some()
+                && !self
+                    .outside_field_supertypes(target, field)
+                    .iter()
+                    .any(|supertype| self.is_omitted_class(supertype));
+            return if missing {
+                StaticAccessorField::Unresolved
+            } else {
+                own()
+            };
+        };
+        let slot = MethodRef {
+            owner: target.clone(),
+            name: name.clone(),
+            descriptor: field.descriptor.clone(),
+        };
+        let targets = index
+            .meta
+            .get(declaring)
+            .map_or(0, |meta| meta.targets.len());
+        let initializers_run = merged
+            .iter()
+            .enumerate()
+            .filter(|(_, (_, (other, _)))| other == name)
+            .all(|(position, (mixin, _))| {
+                self.merged_initializer_target(mixin).is_some()
+                    || (position == 0 && targets == 1)
+                    || self
+                        .class(mixin)
+                        .is_some_and(|file| !initializer_may_assign(file, &slot))
+            });
+        // The declarers' order decides the slot's flags and `ConstantValue`. A game
+        // class outside the table may declare the field itself.
+        if !initializers_run
+            || (merged.len() > 1 && !exact)
+            || access & ACC_STATIC == 0
+            || (self.class(target).is_none() && self.target_declares_field(target, field).is_none())
+        {
+            return StaticAccessorField::Unresolved;
+        }
+        // A multi-target mixin keeps an initialization of its own, which is not this
+        // slot's: the access initializes the target.
+        let init = if targets > 1 && self.class(target).is_some() {
+            target.clone()
+        } else {
+            declaring.clone()
+        };
+        let writable = access & ACC_FINAL == 0 || self.mutable_static_applied(target, &slot);
+        StaticAccessorField::Merged {
+            declaring: declaring.clone(),
+            init,
+            writable,
+            slot,
+        }
+    }
+
+    /// The field name an instance `@Accessor` reads or writes; `field` spells it as the
+    /// accessor does. Mixin takes the first field of the descriptor whose name matches
+    /// ignoring case ([`accessor_names_field`]): the target's own, then the merged ones
+    /// in apply order. `None` when there is no exact answer: no such field on a jar class,
+    /// a static one, or an order or a game class's spelling this runtime cannot tell.
+    #[inline(never)]
+    pub(crate) fn resolve_instance_accessor(
+        &self,
+        field: &MethodRef,
+        inferred: bool,
+    ) -> Option<String> {
+        let selects = |declared: &crate::runtime::Field| {
+            declared.descriptor == field.descriptor
+                && accessor_names_field(&field.name, &declared.name)
+        };
+        let file = self.class(&field.owner);
+        if let Some(declared) = file.and_then(|file| file.fields.iter().find(|f| selects(f))) {
+            return (!declared.is_static()).then(|| declared.name.to_string());
+        }
+        // The game's own field comes before a merged one, where the table lists it.
+        if file.is_none() && self.listed_field(field).is_some() {
+            return self.game_field_spelling(field, inferred);
+        }
+        let index = self.runtime_mixin_index();
+        let mut merged: Vec<(String, (String, u16))> = self
+            .mixins_applied_to_target(&field.owner)
+            .into_iter()
+            .filter_map(|mixin| {
+                let shadows = index.meta.get(&mixin).map(|meta| &meta.shadow_fields);
+                let declared = self.class(&mixin)?.fields.iter().find(|declared| {
+                    selects(declared)
+                        && !shadows.is_some_and(|shadows| {
+                            shadows.contains(&(
+                                declared.name.to_string(),
+                                declared.descriptor.to_string(),
+                            ))
+                        })
+                })?;
+                // A game class outside the table may declare the field itself, which
+                // would come first: a static or differently spelled candidate
+                // does not decide it.
+                if file.is_none() && declared.access & ACC_STATIC != 0 {
+                    return None;
+                }
+                Some((mixin, (declared.name.to_string(), declared.access)))
+            })
+            .collect();
+        let exact = self.sort_in_apply_order(&mut merged);
+        if let Some((_, (name, access))) = merged.first() {
+            let one_spelling = merged.iter().all(|(_, (other, _))| other == name);
+            return ((exact || one_spelling) && access & ACC_STATIC == 0).then(|| name.clone());
+        }
+        match file {
+            Some(_) => None,
+            None => self.game_field_spelling(field, inferred),
+        }
+    }
+
+    /// How a game class spells the field an accessor names: as the game-field table does,
+    /// whatever case the accessor wrote. Without a listed field, a name the method's own
+    /// spelling gave (`inferred`) with no lower-case letter (`getX`) may name `x` as well
+    /// as `X`: a listed class has neither (`None`), and for a class outside the table the
+    /// usual spelling is taken.
+    pub(crate) fn game_field_spelling(&self, field: &MethodRef, inferred: bool) -> Option<String> {
+        if let Some(listed) = self.listed_field(field) {
+            return listed;
+        }
+        if !inferred || field.name.chars().any(char::is_lowercase) {
+            return Some(field.name.clone());
+        }
+        match vanilla_host_methods().declares_field(&field.owner, &field.name, &field.descriptor) {
+            Some(_) => None,
+            // A class outside the table: its single-letter fields are lower case
+            // (`x`), its longer all-capitals ones are constants as written.
+            None if field.name.len() == 1 => Some(field.name.to_lowercase()),
+            None => Some(field.name.clone()),
+        }
+    }
+
+    /// The fields of `field`'s game class the accessor selects ([`accessor_names_field`]).
+    /// Mixin takes the first one declared, and the table keeps no order: `Some(None)`
+    /// when two spellings match. `None` when the table lists no such field.
+    fn listed_field(&self, field: &MethodRef) -> Option<Option<String>> {
+        let table = vanilla_host_methods();
+        let info = table
+            .classes
+            .get(field.owner.as_str())
+            .or_else(|| table.interfaces.get(field.owner.as_str()))?;
+        let mut selected = info
+            .fields
+            .iter()
+            .filter(|(name, descriptor)| {
+                *descriptor == field.descriptor && accessor_names_field(&field.name, name)
+            })
+            .map(|(name, _)| (*name).to_owned());
+        let first = selected.next()?;
+        Some(selected.next().is_none().then_some(first))
+    }
+
+    /// Sort `declarers` (a mixin, and what it declares) into the order real Mixin applies
+    /// mixins to a target: `MixinInfo.compareTo` sorts them by `@Mixin(priority)`, then by
+    /// the order their `MixinInfo`s were made, which is config order
+    /// (`MixinConfig.compareTo`: the config's `priority`, then its registration) and the
+    /// position in the config's `mixins` list, then its side's list
+    /// ([`crate::runtime::mixin_apply_order_key`]). `false` when that order is not known: two or
+    /// more of them and one from a linked jar, whose configs' registration order against
+    /// this jar's is not modelled.
+    fn sort_in_apply_order<T>(&self, declarers: &mut [(String, T)]) -> bool {
+        let exact = declarers.len() < 2
+            || declarers
+                .iter()
+                .all(|(mixin, _)| self.classes.contains_key(mixin.as_str()));
+        declarers.sort_by_cached_key(|(mixin, _)| {
+            (
+                crate::runtime::mixin_apply_order_key(
+                    self.classes.get(mixin.as_str()),
+                    mixin,
+                    &self.mixin_index.configs,
+                    self.mixin_index.side,
+                    &self.mixin_index.config_sides,
+                ),
+                mixin.clone(),
+            )
+        });
+        exact
+    }
+
     /// A `@Mixin` class's own (non-shadow) static field `field`, once Mixin merged it into
     /// the target ([`StaticShadowResolution::Merged`]).
     ///
@@ -2606,14 +2926,8 @@ impl<H: Host> Runtime<'_, H> {
 
     /// The mixins applied to `target` that declare `field` (name and descriptor) as a
     /// static of their own (not a `@Shadow`), each with its access flags, and `with`
-    /// (`None` flags when it declares no such field), in the order real Mixin applies
-    /// them to `target`: `MixinInfo.compareTo` sorts a target's mixins by `@Mixin(priority)`,
-    /// then by the order their `MixinInfo`s were made, which is config order
-    /// (`MixinConfig.compareTo`: the config's `priority`, then its registration) and the
-    /// position in the config's `mixins` list, then its side's list
-    /// ([`crate::runtime::mixin_apply_order_key`]). The flag is `false` when that order is not known:
-    /// two or more of them and one from a linked jar, whose configs' registration order
-    /// against this jar's is not modelled.
+    /// (`None` flags when it declares no such field), in apply order. The flag is `false`
+    /// when that order is not known ([`Self::sort_in_apply_order`]).
     fn static_declarers_in_apply_order(
         &self,
         target: &str,
@@ -2649,22 +2963,7 @@ impl<H: Host> Runtime<'_, H> {
         if !order.iter().any(|(mixin, _)| mixin == with) {
             order.push((with.to_owned(), None));
         }
-        let exact = order.len() < 2
-            || order
-                .iter()
-                .all(|(mixin, _)| self.classes.contains_key(mixin.as_str()));
-        order.sort_by_cached_key(|(mixin, _)| {
-            (
-                crate::runtime::mixin_apply_order_key(
-                    self.classes.get(mixin.as_str()),
-                    mixin,
-                    &self.mixin_index.configs,
-                    self.mixin_index.side,
-                    &self.mixin_index.config_sides,
-                ),
-                mixin.clone(),
-            )
-        });
+        let exact = self.sort_in_apply_order(&mut order);
         (order, exact)
     }
 
@@ -2681,7 +2980,7 @@ impl<H: Host> Runtime<'_, H> {
             owner: target.to_owned(),
             ..field.clone()
         };
-        let write = if access & ACC_FINAL == 0 || self.mutable_shadow_applied(target, &slot) {
+        let write = if access & ACC_FINAL == 0 || self.mutable_static_applied(target, &slot) {
             StaticShadowWrite::Writable
         } else {
             StaticShadowWrite::Final {
@@ -2894,14 +3193,14 @@ impl<H: Host> Runtime<'_, H> {
 
     /// How a `putstatic` of jar field `field` (declared by `declaring` with `access`) is
     /// judged: [`StaticShadowWrite::Writable`] unless the field is `ACC_FINAL` and no
-    /// applied `@Shadow @Mutable` cleared that flag.
+    /// applied mixin cleared that flag ([`Self::mutable_static_applied`]).
     fn jar_static_write(
         &self,
         field: &MethodRef,
         declaring: &str,
         access: u16,
     ) -> StaticShadowWrite {
-        if access & ACC_FINAL == 0 || self.mutable_shadow_applied(declaring, field) {
+        if access & ACC_FINAL == 0 || self.mutable_static_applied(declaring, field) {
             return StaticShadowWrite::Writable;
         }
         StaticShadowWrite::Final {
@@ -2910,19 +3209,26 @@ impl<H: Host> Runtime<'_, H> {
         }
     }
 
-    /// Whether a mixin applied to jar class `target` declares `field` (by name and
-    /// descriptor) as a static `@Shadow @Mutable`, so `mergeShadowFields` cleared the
-    /// target field's `ACC_FINAL` for every writer, not only that mixin.
-    fn mutable_shadow_applied(&self, target: &str, field: &MethodRef) -> bool {
+    /// Whether a mixin applied to `target` clears the `ACC_FINAL` of its static `field`,
+    /// for every writer and not only that mixin: a static `@Shadow @Mutable`
+    /// (`mergeShadowFields`), or a static `@Mutable @Accessor` setter.
+    fn mutable_static_applied(&self, target: &str, field: &MethodRef) -> bool {
         let member = (field.name.to_string(), field.descriptor.to_string());
-        self.mixins_applied_to_jar_target(target)
+        self.mixins_applied_to_target(target)
             .into_iter()
             .any(|mixin| {
                 self.runtime_mixin_index()
                     .meta
                     .get(&mixin)
-                    .and_then(|meta| meta.static_shadow_fields.get(&member))
-                    .is_some_and(|shadow| shadow.is_mutable)
+                    .is_some_and(|meta| {
+                        meta.static_shadow_fields
+                            .get(&member)
+                            .is_some_and(|shadow| shadow.is_mutable)
+                            || meta.mutable_setters.iter().any(|(name, descriptor)| {
+                                *descriptor == field.descriptor
+                                    && accessor_names_field(name, &field.name)
+                            })
+                    })
             })
     }
 
@@ -3384,6 +3690,7 @@ impl RuntimeMixinIndex {
                 added_instance_fields: details.added_instance_fields,
                 shadow_fields: details.shadow_fields,
                 static_shadow_fields: details.static_shadow_fields,
+                mutable_setters: details.mutable_setters,
                 shadow_methods: details.shadow_methods,
                 has_initializer: details.has_initializer,
                 extends_game_class: details.extends_game_class,

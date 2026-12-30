@@ -121,7 +121,7 @@ impl DequeLayout {
     }
 
     /// `addLast` of one element onto `size`.
-    fn add_last(self, size: usize) -> Self {
+    pub(crate) fn add_last(self, size: usize) -> Self {
         let tail = (self.tail(size) + 1) % self.capacity;
         if tail == self.head {
             self.grow(1, size + 1)

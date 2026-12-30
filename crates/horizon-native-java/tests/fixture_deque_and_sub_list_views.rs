@@ -9,7 +9,7 @@
 #[path = "support/javac_fixture.rs"]
 mod javac_fixture;
 
-use horizon_native_java::{NativeError, StdHost};
+use horizon_native_java::StdHost;
 use javac_fixture::Fixture;
 
 const PROBE: &str = r##"package demo;
@@ -155,6 +155,7 @@ fn array_deque_for_each_reads_the_live_array() {
             ("forEachClearSmall", "12nnCME[]"),
             ("forEachClearRoomy", "12nnCME[]"),
             ("forEachPollFirst", "1234no[2, 3, 4]"),
+            ("forEachAddLastRoomy", "1234CME[1, 2, 3, 4, 9]"),
             ("forEachAddFirstRoomy", "1234no[9, 1, 2, 3, 4]"),
             ("forEachRemoveMiddle", "124nCME[1, 2, 4]"),
             ("forEachPlain", "1234no[1, 2, 3, 4]"),
@@ -173,6 +174,7 @@ fn array_deque_iterator_throws_at_an_emptied_slot() {
         &[
             ("loopPollLast", "123CME[1, 2, 3]"),
             ("loopPollFirst", "1234no[2, 3, 4]"),
+            ("loopAddLastSmall", "12CME[1, 2, 3, 4, 9]"),
             ("loopAddFirstSmall", "1234no[9, 1, 2, 3, 4]"),
             ("loopAddFirstRoomy", "1234no[9, 1, 2, 3, 4]"),
             ("loopRemoveMiddle", "124CME[1, 2, 4]"),
@@ -226,55 +228,12 @@ fn sub_list_members_check_where_jdk_25_does() {
     );
 }
 
-/// `ArrayDeque.addLast` and `List.hashCode` are counted by the host. A counted
-/// `addLast` leaves the deque uncertain, so the text read after it counts
-/// too and #705 refuses that counted reference. `List.hashCode` answers an
-/// `int`, which the probe turns into text without another counted reference.
+/// `List.hashCode` is counted by the host, which answers an `int`, so the
+/// probe turns it into text without another counted reference.
 #[test]
-fn members_the_host_counts_on_a_deque_or_view() {
-    let fixture = fixture("members-the-host-counts-on-a-deque-or-vi");
-    let add_last = "java/util/ArrayDeque#addLast(Ljava/lang/Object;)V";
-    let value_of = "java/lang/String#valueOf(Ljava/lang/Object;)Ljava/lang/String;";
+fn members_the_host_counts_on_a_view() {
+    let fixture = fixture("members-the-host-counts-on-a-view");
     let hash_code = "java/util/List#hashCode()I";
-    let has_next = "java/util/Iterator#hasNext()Z";
-    let cases: &[(&str, Vec<(String, usize)>)] = &[
-        (
-            "forEachAddLastRoomy",
-            vec![(value_of.into(), 1), (add_last.into(), 1)],
-        ),
-        (
-            "loopAddLastSmall",
-            vec![
-                (value_of.into(), 1),
-                (add_last.into(), 1),
-                (has_next.into(), 1),
-            ],
-        ),
-    ];
-    for (method, expected) in cases {
-        let mut host = fixture.jar.seed_host(StdHost::new());
-        let error = fixture
-            .jar
-            .invoke_method(
-                "demo/Probe",
-                method,
-                "()Ljava/lang/String;",
-                None,
-                &mut host,
-            )
-            .unwrap_err();
-        assert!(
-            matches!(&error, NativeError::UnknownValueUsed { call }
-                if call.owner == "java/lang/String" && call.name == "valueOf"
-                    && call.descriptor == "(Ljava/lang/Object;)Ljava/lang/String;"),
-            "{method}: {error:?}"
-        );
-        let mut counted = host.unknown_host_calls();
-        counted.sort();
-        let mut expected = expected.clone();
-        expected.sort();
-        assert_eq!(counted, expected, "{method}");
-    }
     let mut host = fixture.jar.seed_host(StdHost::new());
     let text = fixture.text_on(&mut host, "staleHashCode");
     assert_eq!(text, "CME");

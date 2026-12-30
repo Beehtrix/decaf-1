@@ -69,7 +69,10 @@ fn nest_host_attribute(file: &ClassFile) -> Result<Option<String>, NativeError> 
 }
 
 /// The classes a `NestHost` (one) or `NestMembers` (many) attribute lists.
-fn class_attribute_classes(file: &ClassFile, wanted: &str) -> Result<Vec<String>, NativeError> {
+pub(crate) fn class_attribute_classes(
+    file: &ClassFile,
+    wanted: &str,
+) -> Result<Vec<String>, NativeError> {
     let mut reader = file.reader_after_pool().ok_or(NativeError::Truncated)?;
     let pool = &file.pool;
     reader.skip(6)?; // access, this, super

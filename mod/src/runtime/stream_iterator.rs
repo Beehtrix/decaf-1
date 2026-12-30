@@ -71,6 +71,17 @@
 
 use super::*;
 
+impl StreamIter {
+    /// Visits the elements the iterator holds, and gives its source and push.
+    pub(super) fn held(&self, visit: &mut dyn FnMut(&Value)) -> (&str, u64) {
+        self.pending.iter().chain(&self.ready).for_each(&mut *visit);
+        if let Some(bound) = &self.bound {
+            bound.values.iter().for_each(visit);
+        }
+        (&self.marker, self.drive)
+    }
+}
+
 /// Whether `value` is a `Stream.iterator()` handle.
 pub(crate) fn is_handle(value: &Value) -> bool {
     matches!(value, Value::Host(handle) if handle.kind() == HostKind::StreamIterator)

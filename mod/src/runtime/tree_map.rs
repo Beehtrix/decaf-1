@@ -1,4 +1,5 @@
-//! `java.util.TreeMap` and `TreeSet` as JDK 25 runs them.
+//! `java.util.TreeMap`, `TreeSet`, `java.util.concurrent.ConcurrentSkipListMap`
+//! and `ConcurrentSkipListSet` as JDK 25 runs them.
 //!
 //! The host kept a tree map's entries in insertion order and found keys by
 //! marker: `TreeMap<Integer>` of 5,1,3 iterated `[5, 1, 3]`, and with a record
@@ -24,18 +25,72 @@
 //! `forEach`, which run their callbacks with the tree put back and throw a
 //! `ConcurrentModificationException` when a callback changed its structure
 //! (`RedBlackTree::mod_count`). The
-//! navigable views (`headMap`, `subSet`, `descendingMap`...) are counted. A
-//! key another path added is placed by the next call while the order of its
+//! navigable views (`headMap`, `subSet`, `descendingMap`...) are counted.
+//! A key another path added is placed by the next call while the order of its
 //! comparisons cannot show (pure keys, natural order); otherwise the tree's
 //! order is unknown and a call that shows it is counted.
+//!
+//! The skip lists keep the same order and are answered from the same tree
+//! ([`TreeKind`]). Which keys a skip list compares depends on random numbers in
+//! Java, so the tree's own comparisons stand in for them. What only they do
+//! (no `null`, walks and `compute*` that meet a change) is in
+//! `tree_map/skip_list.rs`.
+
+mod quiet;
+pub(crate) mod skip_list;
+mod views;
 
 use super::*;
 use object_methods::CollectionKind;
+use std::collections::HashMap;
+
+/// What a skip list of JDK 25 does with its comparator for one call.
+#[derive(Clone, Copy, PartialEq)]
+enum Walk {
+    /// `doGet`: `get` and what asks through it.
+    Get,
+    /// The walk down to a key that is not inserted: writes and navigation.
+    Find,
+    /// The same walk for a key that may be inserted.
+    Insert,
+}
+
+impl Walk {
+    /// Whether a list that has held one key asks exactly once, as the tree does, whatever
+    /// levels it drew. `order` is the sought key's against that key.
+    fn asks_once(self, order: std::cmp::Ordering) -> bool {
+        match order {
+            std::cmp::Ordering::Less => false,
+            std::cmp::Ordering::Equal => self == Walk::Get,
+            std::cmp::Ordering::Greater => self != Walk::Insert,
+        }
+    }
+}
+
+/// The index levels of a skip list, as far as they are known.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+enum Levels {
+    /// Drawn at random by an insertion, or not those of a copy seen being made: how
+    /// often JDK 25 asks the comparator then varies, or is not modelled.
+    #[default]
+    Unknown,
+    /// None: copied from a sorted map of three keys at most, with nothing inserted
+    /// since. A walk goes from node to node and asks the same on every run.
+    Flat,
+    /// Copied from a sorted map of four keys, with nothing inserted since: the last key
+    /// alone is indexed, and unlinking it asks nothing and leaves the list flat.
+    LastOfFour,
+}
 
 /// One node: its key and links.
 #[derive(Clone, Debug, PartialEq)]
 struct Node {
     key: Value,
+    /// The tree's `clock` when this key was inserted, and when its value was
+    /// last stored: a key removed and added again is another node to a skip
+    /// list, and a value stored again fails its compare-and-set.
+    made: u64,
+    written: u64,
     left: Option<usize>,
     right: Option<usize>,
     parent: Option<usize>,
@@ -53,6 +108,26 @@ pub struct RedBlackTree {
     /// in place is not structural), so a callback that changed the tree
     /// shows as a different count.
     mod_count: u64,
+    /// Bumped by every insertion and every value stored.
+    clock: u64,
+    /// `clock` at the last insertion.
+    last_insertion: u64,
+    /// The node of each key, by the key's marker (the first, should a
+    /// comparator let one key in twice).
+    by_key: HashMap<String, usize>,
+    /// For each key deleted since the last insertion, the key that followed
+    /// it: where a walk that holds the deleted key goes on.
+    followed_by: HashMap<String, Option<String>>,
+    /// The host's generation of the list when its keys were this tree's.
+    synced: Option<u64>,
+    /// The list is a skip list.
+    skip: bool,
+    /// The index levels, of a skip list.
+    levels: Levels,
+    /// Whether comparing only answers, as read for keys of one class.
+    quiet: std::cell::OnceCell<(Option<String>, bool)>,
+    /// How many of `nodes` are in the tree.
+    live: usize,
 }
 
 impl RedBlackTree {
@@ -67,13 +142,18 @@ impl RedBlackTree {
         self.nodes.len()
     }
 
+    /// No second key was ever inserted.
+    fn one_key(&self) -> bool {
+        self.mod_count < 2 && self.by_key.len() < 2
+    }
+
     /// The tree's `modCount` (its structure changes with it).
     pub(crate) fn mod_count(&self) -> u64 {
         self.mod_count
     }
 
     /// Every live node's index by its key's marker (`host_map_entry.rs`'s lookup memo).
-    pub(crate) fn index_by_key(&self) -> std::collections::HashMap<String, usize> {
+    pub(crate) fn index_by_key(&self) -> HashMap<String, usize> {
         self.nodes
             .iter()
             .enumerate()
@@ -119,8 +199,19 @@ impl RedBlackTree {
 
     fn new_node(&mut self, key: Value, parent: Option<usize>) -> usize {
         self.mod_count += 1;
+        self.clock += 1;
+        self.last_insertion = self.clock;
+        // An insertion draws levels.
+        self.levels = Levels::Unknown;
+        self.followed_by.clear();
+        self.by_key
+            .entry(collection_item_marker(&key))
+            .or_insert(self.nodes.len());
+        self.live += 1;
         self.nodes.push(Some(Node {
             key,
+            made: self.clock,
+            written: self.clock,
             left: None,
             right: None,
             parent,
@@ -176,10 +267,22 @@ impl RedBlackTree {
     }
 
     fn find_marker(&self, marker: &str) -> Option<usize> {
-        self.nodes.iter().position(|node| {
-            node.as_ref()
-                .is_some_and(|node| collection_item_marker(&node.key) == marker)
-        })
+        self.by_key.get(marker).copied()
+    }
+
+    /// The node after the deleted key `marker`, when nothing was inserted
+    /// since it was deleted.
+    fn after_deleted(&self, marker: &str) -> Option<usize> {
+        let mut next = self.followed_by.get(marker)?.as_deref();
+        // Each step names a later key.
+        for _ in 0..=self.followed_by.len() {
+            let marker = next?;
+            if let Some(node) = self.find_marker(marker) {
+                return Some(node);
+            }
+            next = self.followed_by.get(marker)?.as_deref();
+        }
+        None
     }
 
     fn rotate_left(&mut self, p: Option<usize>) {
@@ -279,16 +382,56 @@ impl RedBlackTree {
         self.fix_after_insertion(at);
     }
 
+    /// The value of node `at` was stored.
+    fn value_stored(&mut self, at: usize) {
+        self.clock += 1;
+        self.node_mut(at).written = self.clock;
+    }
+
     /// `deleteEntry(p)`.
     fn delete_entry(&mut self, p: usize) {
         self.mod_count += 1;
+        let deleted = collection_item_marker(&self.node(p).key);
+        let next = self
+            .successor(p)
+            .map(|next| collection_item_marker(&self.node(next).key));
+        if self.by_key.get(&deleted) == Some(&p) {
+            self.by_key.remove(&deleted);
+        }
+        if let Some(next) = &next
+            && self.node(p).left.is_some()
+            && self.node(p).right.is_some()
+        {
+            // The successor's key moves to this node.
+            self.by_key.insert(next.clone(), p);
+        }
+        self.followed_by.insert(deleted.clone(), next);
+        self.unlink(p);
+        self.live -= 1;
+        if self.live > self.by_key.len() {
+            // Another node holds an equal key.
+            let twin = self.nodes.iter().position(|node| {
+                node.as_ref()
+                    .is_some_and(|node| collection_item_marker(&node.key) == deleted)
+            });
+            if let Some(twin) = twin {
+                self.by_key.insert(deleted, twin);
+            }
+        }
+    }
+
+    /// `deleteEntry`'s work on the links.
+    fn unlink(&mut self, p: usize) {
         let mut p = p;
         if self.node(p).left.is_some() && self.node(p).right.is_some() {
             let s = self
                 .successor(p)
                 .expect("a node with a right child has a successor");
-            let key = self.node(s).key.clone();
-            self.node_mut(p).key = key;
+            let Node {
+                key, made, written, ..
+            } = self.node(s).clone();
+            let node = self.node_mut(p);
+            (node.key, node.made, node.written) = (key, made, written);
             p = s;
         }
         let replacement = self.node(p).left.or(self.node(p).right);
@@ -470,15 +613,81 @@ fn navigable_view(name: &str) -> bool {
     )
 }
 
+const NULL: Value = Value::Ref(None);
+
+/// The access flag of a method the compiler made to bridge a generic one.
+const ACC_BRIDGE: u16 = 0x0040;
+
+/// The sorted map or set a [`RedBlackTree`] answers for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct TreeKind {
+    map: bool,
+    /// `ConcurrentSkipListMap`/`ConcurrentSkipListSet`: they refuse `null`
+    /// whatever the comparator, never throw
+    /// `ConcurrentModificationException`, and add the elements of a sorted
+    /// source one by one.
+    concurrent: bool,
+}
+
+const TREE_KINDS: [(&str, TreeKind); 4] = {
+    const fn kind(map: bool, concurrent: bool) -> TreeKind {
+        TreeKind { map, concurrent }
+    }
+    [
+        ("java/util/TreeMap", kind(true, false)),
+        ("java/util/TreeSet", kind(false, false)),
+        (
+            "java/util/concurrent/ConcurrentSkipListMap",
+            kind(true, true),
+        ),
+        (
+            "java/util/concurrent/ConcurrentSkipListSet",
+            kind(false, true),
+        ),
+    ]
+};
+
+impl TreeKind {
+    fn of(class: &str) -> Option<Self> {
+        TREE_KINDS
+            .iter()
+            .find(|(name, _)| *name == class)
+            .map(|(_, kind)| *kind)
+    }
+
+    fn class(self) -> &'static str {
+        TREE_KINDS
+            .iter()
+            .find(|(_, kind)| *kind == self)
+            .map_or("", |(name, _)| *name)
+    }
+}
+
+/// Whether `class` is a set that keeps its elements sorted (`TreeSet`,
+/// `ConcurrentSkipListSet`).
+pub(crate) fn is_sorted_set(class: &str) -> bool {
+    TreeKind::of(class).is_some_and(|kind| !kind.map)
+}
+
 impl<H: Host> Runtime<'_, H> {
-    /// Whether `value` is a host `TreeMap` (`Some(true)`) or `TreeSet`
-    /// (`Some(false)`), or a jar subclass's row of one.
-    fn tree_kind(&self, value: &Value) -> Option<bool> {
-        match self.host_collection_class(value)?.as_str() {
-            "java/util/TreeMap" => Some(true),
-            "java/util/TreeSet" => Some(false),
-            _ => None,
-        }
+    /// Sorted map/set family of `value`, or a jar subclass's row of one.
+    pub(crate) fn is_sorted_collection(&self, value: &Value) -> bool {
+        self.tree_kind(value).is_some()
+    }
+
+    pub(crate) fn is_skip_list(&self, value: &Value) -> bool {
+        self.tree_kind(value).is_some_and(|kind| kind.concurrent)
+    }
+
+    fn tree_kind(&self, value: &Value) -> Option<TreeKind> {
+        TreeKind::of(self.host_collection_class(value)?.as_str())
+    }
+
+    /// Whether `value` is a tree or skip-list map the host holds in natural
+    /// order. A view of one, or any other sorted map, is not known to be.
+    pub(crate) fn is_naturally_ordered_map(&self, value: &Value) -> bool {
+        self.tree_kind(value).is_some_and(|tree| tree.map)
+            && expect_ref(value).is_some_and(|map| self.host.collection_comparator(map).is_none())
     }
 
     /// `compare(a, b)`: the comparator, or `a.compareTo(b)`.
@@ -494,7 +703,101 @@ impl<H: Host> Runtime<'_, H> {
         if comparator.is_none() && *a == Value::Ref(None) {
             return Err(tree_null_compare_error());
         }
+        if let Some(order) = self.compare_by_class(comparator.as_ref(), a, b)? {
+            return Ok(order);
+        }
         self.ordered_compare(comparator, a, b)
+    }
+
+    /// `compare` of a comparator that is an object of a jar class
+    /// (`class ByLength implements Comparator<String>`). `Ok(None)`: it is
+    /// something else.
+    fn compare_by_class(
+        &mut self,
+        comparator: Option<&Value>,
+        a: &Value,
+        b: &Value,
+    ) -> Result<Option<i32>, NativeError> {
+        let compare = MethodRef {
+            owner: "java/util/Comparator".into(),
+            name: "compare".into(),
+            descriptor: "(Ljava/lang/Object;Ljava/lang/Object;)I".into(),
+        };
+        let Some(comparator) = comparator.filter(|it| self.interpreted_object_class(it).is_some())
+        else {
+            return Ok(None);
+        };
+        let Some((owner, true)) = self.dispatch_owner(&compare, 0xb9, Some(comparator)) else {
+            return Ok(None);
+        };
+        for (value, class) in [a, b].into_iter().zip(self.compared_classes(&owner)) {
+            match self.platform_value_is(value, &class) {
+                Some(true) => {}
+                Some(false) => {
+                    let own = class_of_value(value).unwrap_or_else(|| "java/lang/String".into());
+                    return Err(crate::runtime::checkcast::class_cast_exception(&own, &class));
+                }
+                None => return Ok(None),
+            }
+        }
+        let args = [a.clone(), b.clone()];
+        let comparator = Some(comparator.clone());
+        match self.invoke(
+            &owner,
+            &compare.name,
+            &compare.descriptor,
+            comparator,
+            &args,
+        )? {
+            Value::Int(order) => Ok(Some(order)),
+            other => Err(NativeError::Metadata(format!(
+                "{owner}.compare answered {}",
+                describe_value(&other)
+            ))),
+        }
+    }
+
+    /// The classes `owner`'s bridge `compare(Object, Object)` casts its
+    /// arguments to; none when `compare` takes objects.
+    fn compared_classes(&self, owner: &str) -> Vec<String> {
+        let Some(file) = self.class(owner) else {
+            return Vec::new();
+        };
+        let typed: Vec<&str> = file
+            .methods
+            .iter()
+            .filter(|method| method.name == "compare" && method.access & ACC_BRIDGE == 0)
+            .filter_map(|method| method.descriptor.strip_suffix(")I")?.strip_prefix("(L"))
+            .collect();
+        let bridged = file
+            .methods
+            .iter()
+            .any(|method| method.name == "compare" && method.access & ACC_BRIDGE != 0);
+        match typed.as_slice() {
+            [one] if bridged => one
+                .trim_end_matches(';')
+                .split(";L")
+                .map(str::to_owned)
+                .collect(),
+            _ => Vec::new(),
+        }
+    }
+
+    /// Whether a string or a box is a `class`; any other value's own cast
+    /// decides (`Some(true)`). `None`: not known.
+    fn platform_value_is(&self, value: &Value, class: &str) -> Option<bool> {
+        if self.equality_of(value) != object_methods::Equality::Platform {
+            return Some(true);
+        }
+        if self.class(class).is_some() {
+            // No jar class is a supertype of a string or a box.
+            return Some(false);
+        }
+        let own = match value {
+            Value::Ref(_) => "java/lang/String".to_owned(),
+            _ => class_of_value(value)?,
+        };
+        crate::runtime::host_ref::ClassHierarchy::is_instance(&crate::runtime::host_ref::JdkHierarchy, &own, class)
     }
 
     /// The `put` walk: `Ok(Err(node))` for an equal key, `Ok(Ok((parent,
@@ -505,6 +808,7 @@ impl<H: Host> Runtime<'_, H> {
         tree: &RedBlackTree,
         comparator: &Option<Value>,
         key: &Value,
+        walk: Walk,
     ) -> Result<Result<Option<(usize, bool)>, usize>, NativeError> {
         let Some(mut t) = tree.root else {
             return Ok(Ok(None));
@@ -513,7 +817,7 @@ impl<H: Host> Runtime<'_, H> {
             return Err(thrown("java/lang/NullPointerException"));
         }
         loop {
-            let cmp = self.tree_compare(comparator, key, &tree.node(t).key.clone())?;
+            let cmp = self.tree_step(tree, comparator, key, t, walk)?;
             let next = match cmp.cmp(&0) {
                 std::cmp::Ordering::Less => tree.node(t).left,
                 std::cmp::Ordering::Greater => tree.node(t).right,
@@ -532,14 +836,22 @@ impl<H: Host> Runtime<'_, H> {
         tree: &RedBlackTree,
         comparator: &Option<Value>,
         key: &Value,
+        walk: Walk,
     ) -> Result<Option<usize>, NativeError> {
         if tree.root.is_none() {
-            if comparator.is_none() && *key == Value::Ref(None) {
-                return Err(thrown("java/lang/NullPointerException"));
+            if comparator.is_none() {
+                if *key == Value::Ref(None) {
+                    return Err(thrown("java/lang/NullPointerException"));
+                }
+                // `TreeMap.getEntry` casts the key before it looks at the root; a skip
+                // list asks nothing.
+                if !tree.skip && !self.java_instance_of(key, "java/lang/Comparable")? {
+                    self.tree_compare(comparator, key, key)?;
+                }
             }
             return Ok(None);
         }
-        Ok(self.tree_search(tree, comparator, key)?.err())
+        Ok(self.tree_search(tree, comparator, key, walk)?.err())
     }
 
     /// The `getCeilingEntry`/`getFloorEntry`/`getHigherEntry`/
@@ -553,7 +865,7 @@ impl<H: Host> Runtime<'_, H> {
     ) -> Result<Option<usize>, NativeError> {
         let mut p = tree.root;
         while let Some(at) = p {
-            let cmp = self.tree_compare(comparator, key, &tree.node(at).key.clone())?;
+            let cmp = self.tree_step(tree, comparator, key, at, Walk::Find)?;
             // Go left when the key is below this node (or not above it, for
             // `higher`), right when above (or not below it, for `lower`).
             let go_left = match nearest {
@@ -619,6 +931,38 @@ impl<H: Host> Runtime<'_, H> {
         })
     }
 
+    /// [`Self::resync_tree`], unless the list is as the tree last left it.
+    /// A key another path added at the end of the host's list
+    /// (`list.forEach(set::add)`) is moved to its place there. Whether the
+    /// list changed.
+    fn sync_tree(
+        &mut self,
+        receiver: &Value,
+        marker: &str,
+        tree: &mut RedBlackTree,
+        comparator: &Option<Value>,
+        entries: &[Value],
+        map: bool,
+    ) -> Result<bool, NativeError> {
+        tree.skip = self.is_skip_list(receiver);
+        let generation = self.host.collection_generation(marker);
+        if generation.is_some() && generation == tree.synced {
+            return Ok(false);
+        }
+        let before = tree.mod_count;
+        let synced = self.resync_tree(tree, comparator, entries, map);
+        if tree.tainted {
+            return synced.map(|()| false);
+        }
+        let moved = tree.mod_count != before;
+        if moved {
+            self.write_tree(receiver, tree, map, &tree_values(entries, map));
+        } else {
+            tree.synced = generation;
+        }
+        synced.map(|()| moved)
+    }
+
     /// Reconcile the tree with the host's list (entries another path added
     /// or removed): removed keys are deleted, an added key is placed while
     /// its comparisons cannot show (pure keys, natural order), else the
@@ -651,7 +995,7 @@ impl<H: Host> Runtime<'_, H> {
                 tree.tainted = true;
                 continue;
             }
-            match self.tree_search(tree, comparator, key)? {
+            match self.tree_search(tree, comparator, key, Walk::Insert)? {
                 Ok(None) => tree.root = Some(tree.new_node(key.clone(), None)),
                 Ok(Some((parent, left))) => tree.add_entry(key.clone(), parent, left),
                 Err(_) => tree.tainted = true,
@@ -665,7 +1009,7 @@ impl<H: Host> Runtime<'_, H> {
     fn write_tree(
         &mut self,
         receiver: &Value,
-        tree: &RedBlackTree,
+        tree: &mut RedBlackTree,
         map: bool,
         values: &BTreeMap<String, Value>,
     ) {
@@ -682,6 +1026,159 @@ impl<H: Host> Runtime<'_, H> {
             }
         }
         self.host.replace_mutable_collection(receiver, entries);
+        tree.synced =
+            expect_ref(receiver).and_then(|marker| self.host.collection_generation(marker));
+        // `TreeMap`'s views follow it through `mod_count.rs`.
+        if self
+            .tree_kind(receiver)
+            .is_some_and(|kind| kind.map && kind.concurrent)
+            && let Some(marker) = expect_ref(receiver).cloned()
+        {
+            self.refresh_map_views(&marker);
+        }
+    }
+
+    /// `equals` between two maps when one is sorted: each key is asked of the
+    /// other map (`get`), so a key that only compares equal is found.
+    /// `Ok(None)`: not such a pair.
+    pub(crate) fn sorted_map_equals(
+        &mut self,
+        map: &Value,
+        other: &Value,
+    ) -> Result<Option<bool>, NativeError> {
+        let is_map = |this: &Self, value: &Value| {
+            this.host_collection_kind(value) == Some(CollectionKind::Map)
+        };
+        if !is_map(self, map) || !is_map(self, other) {
+            return Ok(None);
+        }
+        let comparator = |this: &Self, value: &Value| {
+            this.tree_kind(value)
+                .and_then(|_| this.host.collection_comparator(expect_ref(value)?))
+        };
+        let concurrent = self.is_skip_list(map);
+        // `AbstractMap.equals`: `TreeMap`'s, and a hash map's of a map whose
+        // comparator may take one key for another.
+        let abstract_equals = match self.host_collection_class(map).as_deref() {
+            Some("java/util/TreeMap") => true,
+            // These have an `equals` of their own.
+            Some(
+                "java/util/IdentityHashMap"
+                | "java/util/EnumMap"
+                | "java/util/concurrent/ConcurrentHashMap",
+            ) => false,
+            Some("java/util/HashMap" | "java/util/LinkedHashMap") => {
+                self.tree_kind(other).is_some()
+            }
+            // Any other map, `Map.of` and `Hashtable` among them.
+            _ => comparator(self, other).is_some(),
+        };
+        if !concurrent && !abstract_equals {
+            return Ok(None);
+        }
+        if map == other {
+            return Ok(Some(true));
+        }
+        let ours = comparator(self, map);
+        let marks =
+            |this: &Self| [map, other].map(|side| this.host.collection_generation(marker_of(side)));
+        let before = marks(self);
+        let equal = if !concurrent {
+            self.collection_elements(map)?.len() == self.collection_elements(other)?.len()
+                && self.map_holds(other, map, true)?
+        } else if self.tree_kind(other).is_some() && ours == comparator(self, other) {
+            self.skip_map_equals_sorted(map, other, &ours)?
+        } else {
+            self.map_holds(map, other, false)? && self.map_holds(other, map, false)?
+        };
+        if equal && marks(self) != before {
+            // `equals` wrote to one of them while it was walked, which may
+            // have added what tells them apart.
+            self.host.unknown_operand_call(&map_equals())?;
+        }
+        Ok(Some(equal))
+    }
+
+    /// Whether `map` answers `entries_of`'s value for each of its keys. The
+    /// value of `entries_of` runs `equals` for `AbstractMap` (`own_value`), the
+    /// value found in `map` for a skip list. A key `map` cannot compare is not
+    /// in it.
+    fn map_holds(
+        &mut self,
+        map: &Value,
+        entries_of: &Value,
+        own_value: bool,
+    ) -> Result<bool, NativeError> {
+        let refused = |error: &NativeError| {
+            matches!(error, NativeError::UncaughtException { class, .. }
+                if matches!(class.as_str(),
+                    "java/lang/ClassCastException" | "java/lang/NullPointerException"))
+        };
+        let ask = |this: &mut Self, name: &str, descriptor: &str, key: &Value| {
+            let site = crate::runtime::jdk_call::Site::Interface;
+            let key = std::slice::from_ref(key);
+            this.call_virtual(site, "java/util/Map", name, descriptor, map, key)
+        };
+        let entries = self.collection_elements(entries_of)?;
+        // In which order a jar's `equals` runs shows.
+        if entries.len() > 2
+            && entries
+                .iter()
+                .any(|value| self.equality_of(value) != object_methods::Equality::Platform)
+            && !self.iteration_order_known(entries_of)
+        {
+            self.host.unknown_operand_call(&map_equals())?;
+        }
+        for pair in entries.chunks(2) {
+            let [key, value] = pair else { continue };
+            let equal =
+                ask(self, "get", "(Ljava/lang/Object;)Ljava/lang/Object;", key).and_then(|found| {
+                    match (value, &found) {
+                        (Value::Ref(None), Value::Ref(None)) if own_value => {
+                            ask(self, "containsKey", "(Ljava/lang/Object;)Z", key)
+                                .map(|found| found != Value::Int(0))
+                        }
+                        (Value::Ref(None), _) | (_, Value::Ref(None)) if !own_value => Ok(false),
+                        (Value::Ref(None), _) => Ok(false),
+                        _ if own_value => self.java_equals(value, &found),
+                        _ => self.java_equals(&found, value),
+                    }
+                });
+            match equal {
+                Ok(true) => {}
+                Ok(false) => return Ok(false),
+                Err(error) if refused(&error) => return Ok(false),
+                Err(error) => return Err(error),
+            }
+        }
+        Ok(true)
+    }
+
+    /// A skip list and a sorted map with the same comparator: one walk over
+    /// both.
+    fn skip_map_equals_sorted(
+        &mut self,
+        map: &Value,
+        other: &Value,
+        comparator: &Option<Value>,
+    ) -> Result<bool, NativeError> {
+        let ours = self.collection_elements(map)?;
+        let theirs = self.collection_elements(other)?;
+        for (own, their) in ours.chunks(2).zip(theirs.chunks(2)) {
+            let same = match self.tree_compare(comparator, &own[0], &their[0]) {
+                Ok(order) => order == 0,
+                Err(NativeError::UncaughtException { class, .. })
+                    if class == "java/lang/ClassCastException" =>
+                {
+                    false
+                }
+                Err(error) => return Err(error),
+            };
+            if !same || their[1] == Value::Ref(None) || !self.java_equals(&their[1], &own[1])? {
+                return Ok(false);
+            }
+        }
+        Ok(ours.len() == theirs.len())
     }
 
     /// `TreeMap`/`TreeSet` members. `Ok(None)` leaves the call to the rest of
@@ -697,18 +1194,34 @@ impl<H: Host> Runtime<'_, H> {
             return Ok(None);
         };
         if r.name == "<init>" {
-            return match r.owner.as_str() {
-                "java/util/TreeMap" => self.construct_tree(receiver, true, &r.descriptor, args),
-                "java/util/TreeSet" => self.construct_tree(receiver, false, &r.descriptor, args),
-                _ => Ok(None),
+            return match TreeKind::of(r.owner.as_str()) {
+                Some(kind) => self.construct_tree(receiver, kind, &r.descriptor, args),
+                None => Ok(None),
             };
         }
-        let Some(map) = self.tree_kind(receiver) else {
+        if let ("equals", "(Ljava/lang/Object;)Z", [other]) =
+            (r.name.as_str(), r.descriptor.as_str(), args)
+            && let Some(equal) = self.sorted_map_equals(receiver, other)?
+        {
+            return Ok(Some(Value::Int(i32::from(equal))));
+        }
+        if let ("equals", "(Ljava/lang/Object;)Z", [other]) =
+            (r.name.as_str(), r.descriptor.as_str(), args)
+            && let Some(equal) = self.skip_set_equals(r, receiver, other)?
+        {
+            return Ok(Some(equal));
+        }
+        let Some(kind) = self.tree_kind(receiver) else {
             return Ok(None);
         };
         let Some(marker) = expect_ref(receiver).cloned() else {
             return Ok(None);
         };
+        if kind.concurrent
+            && let Some(answer) = skip_list::null_argument(kind.map, &r.name, args)
+        {
+            return answer.map(Some);
+        }
         if navigable_view(&r.name) {
             // `headMap(null)` / `tailMap(null)` / `headSet(null)` /
             // `tailSet(null)` with natural order compare the null bound with
@@ -724,16 +1237,24 @@ impl<H: Host> Runtime<'_, H> {
             }
             return self.host.unknown_operand_call(r).map(|_| None);
         }
-        if let Some(callback) = TreeCallback::of(map, r) {
-            return self.tree_callback_member(r, receiver, &marker, map, callback, args);
+        if let Some(callback) = TreeCallback::of(kind.map, r) {
+            return self.tree_callback_member(r, receiver, &marker, kind, callback, args);
         }
         let entries = self.collection_elements(receiver)?;
         let comparator = self.host.collection_comparator(&marker);
-        let mut tree = self.take_tree(&marker, &entries, map);
-        let result = match self.resync_tree(&mut tree, &comparator, &entries, map) {
-            Ok(()) => self.tree_member(r, receiver, map, &mut tree, &comparator, entries, args),
-            Err(error) => Err(error),
-        };
+        let mut tree = self.take_tree(&marker, &entries, kind.map);
+        let result = self
+            .sync_tree(
+                receiver,
+                &marker,
+                &mut tree,
+                &comparator,
+                &entries,
+                kind.map,
+            )
+            .and_then(|_| {
+                self.tree_member(r, receiver, kind, &mut tree, &comparator, entries, args)
+            });
         self.host.store_red_black_tree(&marker, tree);
         result
     }
@@ -743,22 +1264,15 @@ impl<H: Host> Runtime<'_, H> {
         &mut self,
         r: &MethodRef,
         receiver: &Value,
-        map: bool,
+        kind: TreeKind,
         tree: &mut RedBlackTree,
         comparator: &Option<Value>,
         entries: Vec<Value>,
         args: &[Value],
     ) -> Result<Option<Value>, NativeError> {
+        let map = kind.map;
         let step = if map { 2 } else { 1 };
-        let mut values: BTreeMap<String, Value> = entries
-            .chunks(step)
-            .map(|chunk| {
-                (
-                    collection_item_marker(&chunk[0]),
-                    chunk.get(1).cloned().unwrap_or(Value::Int(1)),
-                )
-            })
-            .collect();
+        let mut values = tree_values(&entries, map);
         let value_of = |values: &BTreeMap<String, Value>, key: &Value| {
             values
                 .get(&collection_item_marker(key))
@@ -774,10 +1288,11 @@ impl<H: Host> Runtime<'_, H> {
             // Keys this tree could not place: the host answers, counted.
             return self.host.unknown_operand_call(r).map(|_| None);
         }
+        let before = (tree.mod_count, tree.clock);
         let answer = match (map, name, args) {
             (true, "put" | "putIfAbsent", [key, value]) | (false, "add", [key @ value]) => {
                 let value = if map { value.clone() } else { Value::Int(1) };
-                match self.tree_search(tree, comparator, key)? {
+                match self.tree_search(tree, comparator, key, Walk::Insert)? {
                     Ok(None) => {
                         // `addEntryToEmptyMap`: `compare(key, key)` first.
                         self.tree_compare(comparator, key, key)?;
@@ -794,6 +1309,7 @@ impl<H: Host> Runtime<'_, H> {
                         let stored = tree.node(node).key.clone();
                         let old = value_of(&values, &stored);
                         if map && (name == "put" || old == Value::Ref(None)) {
+                            tree.value_stored(node);
                             values.insert(collection_item_marker(&stored), value);
                         }
                         if map { old } else { Value::Int(0) }
@@ -801,7 +1317,7 @@ impl<H: Host> Runtime<'_, H> {
                 }
             }
             (true, "get" | "containsKey", [key]) | (false, "contains", [key]) => {
-                let found = self.tree_get(tree, comparator, key)?;
+                let found = self.tree_get(tree, comparator, key, Walk::Get)?;
                 match (name, found) {
                     ("get", Some(node)) => value_of(&values, &tree.node(node).key.clone()),
                     ("get", None) => Value::Ref(None),
@@ -809,14 +1325,17 @@ impl<H: Host> Runtime<'_, H> {
                 }
             }
             (true, "getOrDefault", [key, default]) => {
-                // `Map.getOrDefault`: `get`, then `containsKey` for a null.
-                let found = self.tree_get(tree, comparator, key)?;
+                // `Map.getOrDefault`: `get`, then `containsKey` for a null. A skip
+                // list, which holds no null, walks once.
+                let found = self.tree_get(tree, comparator, key, Walk::Get)?;
                 let value = found.map_or(Value::Ref(None), |node| {
                     value_of(&values, &tree.node(node).key.clone())
                 });
                 if value != Value::Ref(None) {
                     value
-                } else if self.tree_get(tree, comparator, key)?.is_some() {
+                } else if !kind.concurrent
+                    && self.tree_get(tree, comparator, key, Walk::Get)?.is_some()
+                {
                     Value::Ref(None)
                 } else {
                     default.clone()
@@ -824,15 +1343,67 @@ impl<H: Host> Runtime<'_, H> {
             }
             // `Map.remove(key, value)` reads `get(key)` first and `replace(key,
             // old, new)` calls `getEntry(key)`: a null key is the same
-            // `requireNonNull` failure as `get(null)`. Other keys stay with
-            // the rest of the dispatch.
+            // `requireNonNull` failure as `get(null)`.
             (true, "remove", [key, _]) | (true, "replace", [key, _, _])
                 if comparator.is_none() && *key == Value::Ref(None) =>
             {
                 return Err(thrown("java/lang/NullPointerException"));
             }
+            // `TreeMap` has `Map.remove(key, value)`: `get`, `containsKey` for
+            // a null, then `remove`. A skip list walks once.
+            (true, "remove", [key, value]) => {
+                let found = self.tree_get(tree, comparator, key, Walk::Find)?;
+                let stored = found.map_or(Value::Ref(None), |node| {
+                    value_of(&values, &tree.node(node).key.clone())
+                });
+                let before = self.host.collection_generation(marker_of(receiver));
+                let equal = match (kind.concurrent, &stored) {
+                    (true, _) => found.is_some() && self.java_equals(value, &stored)?,
+                    (false, Value::Ref(None)) => {
+                        *value == Value::Ref(None)
+                            && self.tree_get(tree, comparator, key, Walk::Find)?.is_some()
+                    }
+                    (false, _) => self.java_equals(&stored, value)?,
+                };
+                if equal && self.host.collection_generation(marker_of(receiver)) != before {
+                    // `equals` wrote to the map: this tree is stale.
+                    return self.count_and_taint_collection(r, receiver).map(Some);
+                }
+                let doomed = match (equal, kind.concurrent) {
+                    (false, _) => None,
+                    (true, true) => found,
+                    (true, false) => self.tree_get(tree, comparator, key, Walk::Find)?,
+                };
+                if let Some(node) = doomed {
+                    values.remove(&collection_item_marker(&tree.node(node).key.clone()));
+                    tree.delete_entry(node);
+                }
+                Value::Int(i32::from(doomed.is_some()))
+            }
+            (true, "replace", [key, old, new]) => {
+                let found = self.tree_get(tree, comparator, key, Walk::Find)?;
+                let mut replaced = false;
+                if let Some(node) = found {
+                    let stored_key = tree.node(node).key.clone();
+                    let stored = value_of(&values, &stored_key);
+                    let before = self.host.collection_generation(marker_of(receiver));
+                    replaced = if *old == Value::Ref(None) {
+                        stored == Value::Ref(None)
+                    } else {
+                        self.java_equals(old, &stored)?
+                    };
+                    if replaced && self.host.collection_generation(marker_of(receiver)) != before {
+                        return self.count_and_taint_collection(r, receiver).map(Some);
+                    }
+                    if replaced {
+                        tree.value_stored(node);
+                        values.insert(collection_item_marker(&stored_key), new.clone());
+                    }
+                }
+                Value::Int(i32::from(replaced))
+            }
             (_, "remove", [key]) if r.descriptor.ends_with(")Ljava/lang/Object;") || !map => {
-                match self.tree_get(tree, comparator, key)? {
+                match self.tree_get(tree, comparator, key, Walk::Find)? {
                     Some(node) => {
                         let stored = tree.node(node).key.clone();
                         let old = values
@@ -846,9 +1417,10 @@ impl<H: Host> Runtime<'_, H> {
                 }
             }
             (true, "replace", [key, value]) if r.descriptor.ends_with(")Ljava/lang/Object;") => {
-                match self.tree_get(tree, comparator, key)? {
+                match self.tree_get(tree, comparator, key, Walk::Find)? {
                     Some(node) => {
                         let stored = tree.node(node).key.clone();
+                        tree.value_stored(node);
                         values
                             .insert(collection_item_marker(&stored), value.clone())
                             .unwrap_or(Value::Ref(None))
@@ -858,8 +1430,13 @@ impl<H: Host> Runtime<'_, H> {
             }
             (true, "containsValue", [wanted]) => {
                 // `valEquals(value, e.value)` in key order.
+                let before = self.host.collection_generation(marker_of(receiver));
                 let mut found = false;
                 for key in tree.keys() {
+                    // Java walks the live map: past a write, these values are stale.
+                    if self.host.collection_generation(marker_of(receiver)) != before {
+                        break;
+                    }
                     let stored = value_of(&values, &key);
                     let equal = if *wanted == Value::Ref(None) {
                         stored == Value::Ref(None)
@@ -871,11 +1448,17 @@ impl<H: Host> Runtime<'_, H> {
                         break;
                     }
                 }
+                // Java also meets what `equals` wrote; these values are those before.
+                if !found && self.host.collection_generation(marker_of(receiver)) != before {
+                    return self.count_and_taint_collection(r, receiver).map(Some);
+                }
                 Value::Int(i32::from(found))
             }
             (_, "clear", []) => {
                 *tree = RedBlackTree {
                     mod_count: tree.mod_count + 1,
+                    clock: tree.clock,
+                    last_insertion: tree.last_insertion,
                     ..RedBlackTree::default()
                 };
                 values.clear();
@@ -910,6 +1493,19 @@ impl<H: Host> Runtime<'_, H> {
                     name,
                     "pollFirstEntry" | "pollLastEntry" | "pollFirst" | "pollLast"
                 ) {
+                    // Unlinking what was taken may compare, once there are levels.
+                    let silent = match tree.levels {
+                        Levels::Unknown => tree.one_key(),
+                        Levels::Flat => true,
+                        Levels::LastOfFour => {
+                            tree.live == 4 && matches!(name, "pollLastEntry" | "pollLast")
+                        }
+                    };
+                    if !silent {
+                        self.note_skip_order(tree, comparator, &key)?;
+                    } else if tree.levels == Levels::LastOfFour {
+                        tree.levels = Levels::Flat;
+                    }
                     values.remove(&collection_item_marker(&key));
                     tree.delete_entry(node);
                 }
@@ -963,15 +1559,22 @@ impl<H: Host> Runtime<'_, H> {
                     return Ok(None);
                 }
                 let incoming = self.collection_elements(&source)?;
-                let sorted_source = self.tree_kind(&source) == Some(map)
+                let sorted_source = self.tree_kind(&source).is_some_and(|src| src.map == map)
                     && self
                         .host
                         .collection_comparator(expect_ref(&source).map_or("", |m| m.as_str()))
                         == *comparator;
-                if tree.root.is_none() && !incoming.is_empty() && sorted_source {
+                if !kind.concurrent && tree.root.is_none() && !incoming.is_empty() && sorted_source
+                {
                     // `buildFromSorted`/`addAllForTreeSet`: no comparisons.
                     let keys: Vec<Value> = incoming.iter().step_by(step).cloned().collect();
-                    *tree = RedBlackTree::build_from_sorted(&keys);
+                    let built = RedBlackTree::build_from_sorted(&keys);
+                    *tree = RedBlackTree {
+                        mod_count: tree.mod_count + built.mod_count,
+                        clock: tree.clock + built.clock,
+                        last_insertion: tree.clock + built.clock,
+                        ..built
+                    };
                     for chunk in incoming.chunks(step) {
                         values.insert(
                             collection_item_marker(&chunk[0]),
@@ -980,29 +1583,25 @@ impl<H: Host> Runtime<'_, H> {
                     }
                     if map { Value::Void } else { Value::Int(1) }
                 } else {
-                    let mut changed = false;
-                    for chunk in incoming.chunks(step) {
-                        let key = &chunk[0];
-                        let value = chunk.get(1).cloned().unwrap_or(Value::Int(1));
-                        match self.tree_search(tree, comparator, key)? {
-                            Ok(None) => {
-                                self.tree_compare(comparator, key, key)?;
-                                tree.root = Some(tree.new_node(key.clone(), None));
-                                values.insert(collection_item_marker(key), value);
-                                changed = true;
-                            }
-                            Ok(Some((parent, left))) => {
-                                tree.add_entry(key.clone(), parent, left);
-                                values.insert(collection_item_marker(key), value);
-                                changed = true;
-                            }
-                            Err(node) if map => {
-                                let stored = tree.node(node).key.clone();
-                                values.insert(collection_item_marker(&stored), value);
-                            }
-                            Err(_) => {}
-                        }
+                    if incoming.contains(&NULL)
+                        && kind.concurrent
+                        && !self.iteration_order_known(&source)
+                    {
+                        // Which entries come before the `null` is not known.
+                        return self.host.unknown_operand_call(r).map(|_| None);
                     }
+                    let changed =
+                        match self.tree_put_each(kind, tree, comparator, &mut values, &incoming) {
+                            Ok(changed) => changed,
+                            Err(error) => {
+                                // The entries before the one it stopped at are in.
+                                self.write_tree(receiver, tree, map, &values);
+                                if !self.iteration_order_known(&source) {
+                                    self.host.unknown_operand_call(r)?;
+                                }
+                                return Err(error);
+                            }
+                        };
                     if map {
                         Value::Void
                     } else {
@@ -1013,9 +1612,14 @@ impl<H: Host> Runtime<'_, H> {
             (false, "containsAll" | "removeAll" | "retainAll", [other])
                 if r.descriptor == "(Ljava/util/Collection;)Z" =>
             {
-                match self.tree_set_bulk(r, tree, comparator, &mut values, other)? {
-                    Some(answer) => answer,
-                    None => return Ok(None),
+                match self.tree_set_bulk(r, kind, tree, comparator, &mut values, other) {
+                    Ok(Some(answer)) => answer,
+                    Ok(None) => return Ok(None),
+                    Err(error) => {
+                        // The elements removed before it stopped are gone.
+                        self.write_tree(receiver, tree, map, &values);
+                        return Err(error);
+                    }
                 }
             }
             (false, "equals", [other]) if r.descriptor == "(Ljava/lang/Object;)Z" => {
@@ -1026,11 +1630,54 @@ impl<H: Host> Runtime<'_, H> {
             }
             _ => return Ok(None),
         };
-        self.write_tree(receiver, tree, map, &values);
+        if (tree.mod_count, tree.clock) != before {
+            self.write_tree(receiver, tree, map, &values);
+        }
         Ok(match answer {
             Value::Int(flag) if r.descriptor.ends_with(")Z") => boolean(flag != 0),
             answer => Some(answer),
         })
+    }
+
+    /// `putAll`/`addAll` as `put`/`add` of each element, up to the first one
+    /// that throws; whether a key was new.
+    fn tree_put_each(
+        &mut self,
+        kind: TreeKind,
+        tree: &mut RedBlackTree,
+        comparator: &Option<Value>,
+        values: &mut BTreeMap<String, Value>,
+        incoming: &[Value],
+    ) -> Result<bool, NativeError> {
+        let map = kind.map;
+        let mut changed = false;
+        for chunk in incoming.chunks(if map { 2 } else { 1 }) {
+            let key = &chunk[0];
+            let value = chunk.get(1).cloned().unwrap_or(Value::Int(1));
+            if kind.concurrent && (*key == NULL || (map && value == NULL)) {
+                return Err(thrown("java/lang/NullPointerException"));
+            }
+            match self.tree_search(tree, comparator, key, Walk::Insert)? {
+                Ok(None) => {
+                    self.tree_compare(comparator, key, key)?;
+                    tree.root = Some(tree.new_node(key.clone(), None));
+                    values.insert(collection_item_marker(key), value);
+                    changed = true;
+                }
+                Ok(Some((parent, left))) => {
+                    tree.add_entry(key.clone(), parent, left);
+                    values.insert(collection_item_marker(key), value);
+                    changed = true;
+                }
+                Err(node) if map => {
+                    let stored = tree.node(node).key.clone();
+                    tree.value_stored(node);
+                    values.insert(collection_item_marker(&stored), value);
+                }
+                Err(_) => {}
+            }
+        }
+        Ok(changed)
     }
 
     /// The constructors: an optional comparator, or a source map/collection
@@ -1038,18 +1685,15 @@ impl<H: Host> Runtime<'_, H> {
     fn construct_tree(
         &mut self,
         receiver: &Value,
-        map: bool,
+        kind: TreeKind,
         descriptor: &str,
         args: &[Value],
     ) -> Result<Option<Value>, NativeError> {
         let Some(marker) = expect_ref(receiver).cloned() else {
             return Ok(None);
         };
-        let owner = if map {
-            "java/util/TreeMap"
-        } else {
-            "java/util/TreeSet"
-        };
+        let map = kind.map;
+        let owner = kind.class();
         let empty = MethodRef {
             owner: owner.into(),
             name: "<init>".into(),
@@ -1074,6 +1718,9 @@ impl<H: Host> Runtime<'_, H> {
                     .store_red_black_tree(&marker, RedBlackTree::default());
                 return Ok(Some(Value::Void));
             }
+            (_, [Value::Ref(None)]) if kind.concurrent => {
+                return Err(skip_list::null_source(descriptor));
+            }
             (_, [Value::Ref(None)]) => return Err(thrown("java/lang/NullPointerException")),
             (_, [arg]) if self.host_collection_kind(arg).is_some() => Some(arg.clone()),
             _ => return Ok(None),
@@ -1084,23 +1731,57 @@ impl<H: Host> Runtime<'_, H> {
         let Some(source) = source else {
             return Ok(Some(Value::Void));
         };
-        // `TreeMap(SortedMap)`/`TreeSet(SortedSet)` take the source's
-        // comparator; `TreeMap(Map)`/`TreeSet(Collection)` start with
-        // natural order, whatever the source is. Both copy with
-        // `putAll`/`addAll`, whose bulk path (`buildFromSorted`, no
-        // comparisons) needs a sorted source with an equal comparator.
+        // `TreeMap(SortedMap)`/`TreeSet(SortedSet)` and their skip-list
+        // counterparts take the source's comparator; `(Map)`/`(Collection)`
+        // start with natural order, whatever the source is.
         let wanted = if map {
             CollectionKind::Map
         } else {
             CollectionKind::Set
         };
-        if sorted
-            && self.tree_kind(&source) == Some(map)
-            && self.host_collection_kind(&source) == Some(wanted)
+        if kind.concurrent && sorted && self.tree_kind(&source).is_none() {
+            // A sorted view: its comparator is not known here.
+            self.host.unknown_operand_call(&MethodRef {
+                descriptor: descriptor.into(),
+                ..empty
+            })?;
+            return Ok(Some(Value::Void));
+        }
+        let same_sorted_family = sorted
+            && self.tree_kind(&source).is_some_and(|src| src.map == map)
+            && self.host_collection_kind(&source) == Some(wanted);
+        if same_sorted_family
             && let Some(comparator) =
                 expect_ref(&source).and_then(|source| self.host.collection_comparator(source))
         {
             self.host.set_collection_comparator(&marker, comparator);
+        }
+        if kind.concurrent && kind.map && same_sorted_family {
+            // `ConcurrentSkipListMap(SortedMap)` builds from the sorted entries
+            // without calling the comparator, while still rejecting null keys or values.
+            let incoming = self.collection_elements(&source)?;
+            if incoming.iter().any(|item| *item == Value::Ref(None)) {
+                return Err(thrown("java/lang/NullPointerException"));
+            }
+            let keys: Vec<Value> = incoming.iter().step_by(2).cloned().collect();
+            let mut tree = RedBlackTree::build_from_sorted(&keys);
+            tree.levels = match keys.len() {
+                0..=3 => Levels::Flat,
+                4 => Levels::LastOfFour,
+                _ => Levels::Unknown,
+            };
+            let values: BTreeMap<String, Value> = incoming
+                .chunks(2)
+                .map(|pair| {
+                    (
+                        collection_item_marker(&pair[0]),
+                        pair.get(1).cloned().unwrap_or(Value::Ref(None)),
+                    )
+                })
+                .collect();
+            self.write_tree(receiver, &mut tree, true, &values);
+            self.host.store_red_black_tree(&marker, tree);
+            return Ok(Some(Value::Void));
         }
         let copy = MethodRef {
             owner: owner.into(),
@@ -1158,14 +1839,43 @@ impl TreeCallback {
     }
 }
 
+/// The values of a map's flat `k, v` list by key marker; a set has none.
+fn tree_values(entries: &[Value], map: bool) -> BTreeMap<String, Value> {
+    if !map {
+        return BTreeMap::new();
+    }
+    entries
+        .chunks(2)
+        .filter_map(|pair| Some((collection_item_marker(&pair[0]), pair.get(1)?.clone())))
+        .collect()
+}
+
 /// The value the host keeps for `key` in a map's flat `k, v` list.
 fn stored_value(entries: &[Value], key: &Value) -> Value {
     let marker = collection_item_marker(key);
     entries
         .chunks(2)
-        .find(|pair| collection_item_marker(&pair[0]) == marker)
+        .find(|pair| pair[0] == *key)
+        .or_else(|| {
+            entries
+                .chunks(2)
+                .find(|pair| collection_item_marker(&pair[0]) == marker)
+        })
         .and_then(|pair| pair.get(1).cloned())
         .unwrap_or(Value::Ref(None))
+}
+
+/// The key a collection is stored under, empty for what is no reference.
+fn marker_of(value: &Value) -> &str {
+    expect_ref(value).map_or("", |marker| marker.as_str())
+}
+
+fn map_equals() -> MethodRef {
+    MethodRef {
+        owner: "java/util/Map".into(),
+        name: "equals".into(),
+        descriptor: "(Ljava/lang/Object;)Z".into(),
+    }
 }
 
 fn concurrent_modification() -> NativeError {
@@ -1182,11 +1892,15 @@ impl<H: Host> Runtime<'_, H> {
         comparator: &Option<Value>,
         map: bool,
     ) -> Result<(RedBlackTree, Vec<Value>), NativeError> {
-        let entries = self.collection_elements(receiver)?;
+        let mut entries = self.collection_elements(receiver)?;
         let mut tree = self.take_tree(marker, &entries, map);
-        if let Err(error) = self.resync_tree(&mut tree, comparator, &entries, map) {
-            self.host.store_red_black_tree(marker, tree);
-            return Err(error);
+        match self.sync_tree(receiver, marker, &mut tree, comparator, &entries, map) {
+            Ok(false) => {}
+            Ok(true) => entries = self.collection_elements(receiver)?,
+            Err(error) => {
+                self.host.store_red_black_tree(marker, tree);
+                return Err(error);
+            }
         }
         Ok((tree, entries))
     }
@@ -1231,10 +1945,11 @@ impl<H: Host> Runtime<'_, H> {
         r: &MethodRef,
         receiver: &Value,
         marker: &str,
-        map: bool,
+        kind: TreeKind,
         callback: TreeCallback,
         args: &[Value],
     ) -> Result<Option<Value>, NativeError> {
+        let map = kind.map;
         let null = Value::Ref(None);
         let function = match (callback, args) {
             (TreeCallback::Merge, [_, _, function]) | (_, [_, function]) | (_, [function]) => {
@@ -1254,6 +1969,20 @@ impl<H: Host> Runtime<'_, H> {
             // Keys this tree could not place: counted and tainted without mutating.
             self.host.store_red_black_tree(marker, tree);
             return self.count_and_taint_collection(r, receiver).map(Some);
+        }
+        if kind.concurrent {
+            return self
+                .skip_callback(
+                    r,
+                    receiver,
+                    marker,
+                    callback,
+                    &comparator,
+                    tree,
+                    args,
+                    &function,
+                )
+                .map(Some);
         }
         match callback {
             TreeCallback::ReplaceAll => self
@@ -1307,10 +2036,10 @@ impl<H: Host> Runtime<'_, H> {
         // The walk: `Err(node)` for the key's entry, `Ok(place)` for where a
         // new key goes (`None`: the empty map).
         let searched = if callback == TreeCallback::ComputeIfPresent {
-            self.tree_get(&tree, comparator, &key)
+            self.tree_get(&tree, comparator, &key, Walk::Find)
                 .map(|found| found.map_or(Ok(None), Err))
         } else {
-            self.tree_search(&tree, comparator, &key)
+            self.tree_search(&tree, comparator, &key, Walk::Insert)
         };
         let found = match searched {
             Ok(found) => found,
@@ -1408,7 +2137,7 @@ impl<H: Host> Runtime<'_, H> {
                 values.insert(collection_item_marker(&key), value.clone());
             }
         }
-        self.write_tree(receiver, &tree, true, &values);
+        self.write_tree(receiver, &mut tree, true, &values);
         self.host.store_red_black_tree(marker, tree);
         Ok(value)
     }
@@ -1498,9 +2227,8 @@ impl<H: Host> Runtime<'_, H> {
         }
     }
 
-    /// Whether a jar `compareTo`/`equals` or a comparator takes part, which
-    /// the host's answers skip.
-    fn tree_bulk_engaged(
+    /// Whether a jar `compareTo`/`equals` or a comparator takes part.
+    fn tree_bulk_runs_jar(
         &self,
         tree: &RedBlackTree,
         comparator: &Option<Value>,
@@ -1514,6 +2242,27 @@ impl<H: Host> Runtime<'_, H> {
                 .any(|value| self.equality_of(value) != object_methods::Equality::Platform)
     }
 
+    /// Whether a bulk call needs the tree: the host's answers skip a jar's
+    /// code, and compare keys of two classes, which `compareTo` refuses.
+    fn tree_bulk_engaged(
+        &self,
+        tree: &RedBlackTree,
+        comparator: &Option<Value>,
+        others: &[Value],
+    ) -> bool {
+        let class = |value: &Value| match value {
+            Value::Boxed(Boxed::Integer(_)) => (std::mem::discriminant(&Value::Int(0)), None),
+            Value::Boxed(boxed) => (
+                std::mem::discriminant(value),
+                Some(std::mem::discriminant(boxed)),
+            ),
+            _ => (std::mem::discriminant(value), None),
+        };
+        let own = tree.first().map(|node| class(&tree.node(node).key));
+        own.is_some_and(|own| others.iter().any(|other| class(other) != own))
+            || self.tree_bulk_runs_jar(tree, comparator, others)
+    }
+
     /// Walk the tree in order, deleting the keys `doomed` picks, as an
     /// iterator's `remove()` does: a node with two children takes its
     /// successor's key, which is then the iterator's `next`.
@@ -1522,6 +2271,7 @@ impl<H: Host> Runtime<'_, H> {
         r: &MethodRef,
         tree: &mut RedBlackTree,
         values: &mut BTreeMap<String, Value>,
+        comparator: &Option<Value>,
         mut doomed: impl FnMut(&mut Self, &Value) -> Result<Option<bool>, NativeError>,
     ) -> Result<bool, NativeError> {
         let mut modified = false;
@@ -1534,6 +2284,8 @@ impl<H: Host> Runtime<'_, H> {
                     if tree.node(node).left.is_some() && tree.node(node).right.is_some() {
                         next = Some(node);
                     }
+                    // A skip list's iterator removes by `remove(key)`.
+                    self.note_skip_order(tree, comparator, &key)?;
                     values.remove(&collection_item_marker(&key));
                     tree.delete_entry(node);
                     modified = true;
@@ -1559,23 +2311,33 @@ impl<H: Host> Runtime<'_, H> {
     fn tree_set_bulk(
         &mut self,
         r: &MethodRef,
+        kind: TreeKind,
         tree: &mut RedBlackTree,
         comparator: &Option<Value>,
         values: &mut BTreeMap<String, Value>,
         other: &Value,
     ) -> Result<Option<Value>, NativeError> {
         if *other == Value::Ref(None) {
+            if r.name == "containsAll" {
+                return Err(crate::runtime::immutable_collections::contains_all_null(None));
+            }
             return Err(thrown("java/lang/NullPointerException"));
         }
         if self.host_collection_kind(other).is_none() {
             return Ok(None);
         }
         let others = self.collection_elements(other)?;
-        if !self.tree_bulk_engaged(tree, comparator, &others) {
+        let null_sensitive = kind.concurrent
+            && matches!(r.name.as_str(), "containsAll" | "removeAll")
+            && others.contains(&Value::Ref(None));
+        let size = tree.keys().len();
+        let walks_other = r.name == "containsAll"
+            || (r.name == "removeAll" && (kind.concurrent || size > others.len()));
+        // An argument that finds by its own order is asked, not scanned.
+        let asked = !walks_other && self.finds_by_order(other);
+        if !null_sensitive && !asked && !self.tree_bulk_engaged(tree, comparator, &others) {
             return Ok(None);
         }
-        let size = tree.keys().len();
-        let walks_other = r.name == "containsAll" || (r.name == "removeAll" && size > others.len());
         if walks_other && !self.iteration_order_known(other) {
             return self.host.unknown_operand_call(r).map(|_| None);
         }
@@ -1583,7 +2345,13 @@ impl<H: Host> Runtime<'_, H> {
             "containsAll" => {
                 let mut all = true;
                 for element in &others {
-                    if self.tree_get(tree, comparator, element)?.is_none() {
+                    if kind.concurrent && *element == Value::Ref(None) {
+                        return Err(thrown("java/lang/NullPointerException"));
+                    }
+                    if self
+                        .tree_get(tree, comparator, element, Walk::Get)?
+                        .is_none()
+                    {
                         all = false;
                         break;
                     }
@@ -1593,7 +2361,10 @@ impl<H: Host> Runtime<'_, H> {
             "removeAll" if walks_other => {
                 let mut modified = false;
                 for element in &others {
-                    if let Some(node) = self.tree_get(tree, comparator, element)? {
+                    if kind.concurrent && *element == Value::Ref(None) {
+                        return Err(thrown("java/lang/NullPointerException"));
+                    }
+                    if let Some(node) = self.tree_get(tree, comparator, element, Walk::Find)? {
                         let key = tree.node(node).key.clone();
                         values.remove(&collection_item_marker(&key));
                         tree.delete_entry(node);
@@ -1605,7 +2376,7 @@ impl<H: Host> Runtime<'_, H> {
             name => {
                 let retain = name == "retainAll";
                 let other = other.clone();
-                self.tree_remove_where(r, tree, values, |this, key| {
+                self.tree_remove_where(r, tree, values, comparator, |this, key| {
                     Ok(this
                         .hash_aware_contains(&other, key)?
                         .map(|contained| contained != retain))
@@ -1641,11 +2412,13 @@ impl<H: Host> Runtime<'_, H> {
         if others.len() != tree.keys().len() {
             return Ok(Some(Value::Int(0)));
         }
-        if !self.iteration_order_known(other) {
+        // The order shows only in the calls a jar's code sees.
+        if self.tree_bulk_runs_jar(tree, comparator, &others) && !self.iteration_order_known(other)
+        {
             return self.host.unknown_operand_call(r).map(|_| None);
         }
         for element in &others {
-            match self.tree_get(tree, comparator, element) {
+            match self.tree_get(tree, comparator, element, Walk::Get) {
                 Ok(Some(_)) => {}
                 Ok(None) => return Ok(Some(Value::Int(0))),
                 Err(NativeError::UncaughtException { class, .. })
@@ -1778,7 +2551,7 @@ impl<H: Host> Runtime<'_, H> {
                     next = Some(node);
                 }
                 tree.delete_entry(node);
-                self.write_tree(receiver, &tree, false, &BTreeMap::new());
+                self.write_tree(receiver, &mut tree, false, &BTreeMap::new());
                 // The iterator's own `remove()` bumps `modCount` and takes it.
                 self.bump_mod_count(marker, false);
                 removed = true;

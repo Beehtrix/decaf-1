@@ -1,4 +1,4 @@
-//! `Charset.newDecoder()` for UTF-8 and its error actions (`charset_decoder.rs`).
+//! `Charset.newDecoder()` for UTF-8 and its error actions (`charset_coder.rs`).
 //!
 //! `fixtures/charset_decoder/Probe.java`, run from a jar holding
 //! `settings.toml` (`answer = 42\n`), printed
