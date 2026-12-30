@@ -12,6 +12,8 @@ const JAVA25: &str = include_str!("fixtures/cow_array/java25.txt");
 /// Rows the runtime does not answer: the list is read after an omitted class changed its source.
 const COUNTED: [&str; 2] = ["listChanged", "listChangedReference"];
 
+const CONSTRUCTOR: &str = "java/util/concurrent/CopyOnWriteArrayList#<init>([Ljava/lang/Object;)V";
+
 #[test]
 fn a_copy_on_write_list_holds_the_elements_of_its_array() {
     let fixture = javac_fixture::Fixture::build(
@@ -35,8 +37,13 @@ fn a_copy_on_write_list_holds_the_elements_of_its_array() {
             other => format!("{other:?}"),
         };
         if COUNTED.contains(&name) {
-            if calls.is_empty() {
-                failures.push(format!("{name}: uncounted, {text}"));
+            // The constructor itself is counted, once: the omitted call alone
+            // already leaves the list of calls nonempty.
+            let constructed = calls
+                .iter()
+                .any(|(call, count)| call == CONSTRUCTOR && *count == 1);
+            if !constructed {
+                failures.push(format!("{name}: constructor not counted once, {calls:?}"));
             }
         } else if text != expected {
             failures.push(format!("{name}: Java={expected}, {text} {calls:?}"));
