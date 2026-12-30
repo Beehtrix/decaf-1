@@ -543,7 +543,7 @@ impl<H: Host> Runtime<'_, H> {
 
     /// An `InjectionPoint` subclass (superclass chain) or an `ITargetSelectorDynamic`
     /// implementation (any supertype), which Mixin lets a mixin package hold.
-    fn is_mixin_library_subtype(&self, class: &str) -> bool {
+    pub(crate) fn is_mixin_library_subtype(&self, class: &str) -> bool {
         let mut superclass = self
             .class(class)
             .map(|file| file.super_name.clone())

@@ -3118,7 +3118,19 @@ impl<H: Host> Runtime<'_, H> {
                 return None;
             }
             return match meta.targets.as_slice() {
-                [target] if meta.applied_targets.contains(target) => Some(target.clone()),
+                [target] if meta.applied_targets.contains(target) => {
+                    // An `InjectionPoint` subclass or `ITargetSelectorDynamic`
+                    // implementation in a mixin package is loadable by name
+                    // (`mixin_class_loading.rs`), so its source methods can run
+                    // outside plugin sessions too. A frame naming the mixin is
+                    // then either source-executed or merged into the target:
+                    // the caller is ambiguous and stays counted.
+                    if self.is_mixin_library_subtype(frame_class) {
+                        None
+                    } else {
+                        Some(target.clone())
+                    }
+                }
                 [target] if meta.unknown_targets.contains(target) => None,
                 [_] => self.class(frame_class).map(|_| frame_class.to_owned()),
                 _ => None,

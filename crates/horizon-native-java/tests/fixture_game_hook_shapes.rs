@@ -655,6 +655,50 @@ fn lookup_in_an_unapplied_interface_mixin_names_its_own_class() {
     );
 }
 
+// An `InjectionPoint` subclass `@Mixin` is loadable by name even in a mixin
+// package, so an ordinary source call on it is legal outside plugin sessions
+// while its merged code runs as the target. `lookup()` in it has no exact
+// caller and stays counted instead of publishing either class name.
+#[test]
+fn lookup_in_an_applied_library_subtype_mixin_is_counted() {
+    let fixture = Fixture::build_with(
+        "lookup-library-subtype",
+        &[(
+            "LibraryPointMixin",
+            "@Mixin(ServerPlayer.class) public abstract class LibraryPointMixin\n    extends org.spongepowered.asm.mixin.injection.InjectionPoint {\n    public static String caller() {\n        return java.lang.invoke.MethodHandles.lookup().toString();\n    }\n}",
+        )],
+        &[(
+            "org/spongepowered/asm/mixin/injection/InjectionPoint",
+            "package org.spongepowered.asm.mixin.injection;\npublic abstract class InjectionPoint {}\n",
+        )],
+        &[("demo.mixins.json", None, &["LibraryPointMixin"])],
+    );
+    let jar = fixture.load();
+    let weave = jar.plan_load_time_weave_with_game_hooks(MixinSide::Server);
+    let jar = jar.with_woven_classes(&weave.classes).unwrap();
+    let mut host = jar
+        .seed_host(StdHost::new())
+        .with_mixin_bridge_instances(&weave.classes)
+        .unwrap();
+    let _answer = jar
+        .invoke_method_with_args(
+            "demo/LibraryPointMixin",
+            "caller",
+            "()Ljava/lang/String;",
+            None,
+            &[],
+            &mut host,
+        )
+        .unwrap();
+    assert!(
+        host.unknown_host_calls()
+            .iter()
+            .any(|(call, _)| call.contains("MethodHandles$Lookup#toString")),
+        "the ambiguous source-or-merged lookup caller must stay counted: {:?}",
+        host.unknown_host_calls()
+    );
+}
+
 // Config plugins (an answering plugin, a declined Mixin, a plugin whose
 // apply hook does work) are covered by `fixture_mixin_plugins.rs`, against
 // the real `IMixinConfigPlugin` descriptors.
