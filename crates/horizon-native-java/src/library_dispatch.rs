@@ -1147,7 +1147,8 @@ impl<H: Host> Runtime<'_, H> {
     /// as `putAll` copies it, so the copy answers as a map filled that way
     /// does. Counted: arrays that hold anything, a source that is not a map the
     /// host holds, and a copy that would answer differently: from a sorted map
-    /// (its comparator goes with it), with a hash strategy, into a `Reference`
+    /// (its comparator goes with it, even when it is empty, unless it is a
+    /// `TreeMap` known to have none), into a `Reference`
     /// map (it compares by identity) or into a subclass, whose own `put` Java
     /// would call.
     fn fill_fastutil_map(
@@ -1163,11 +1164,11 @@ impl<H: Host> Runtime<'_, H> {
         if first.starts_with('[') {
             let source = self.materialize_host_array(source.clone());
             // `ArrayMap(keys, values, size)` may use none of the arrays.
-            if !matches!(args.get(2), Some(Value::Int(0)))
-                && !self
+            let unused = matches!(args.get(2), Some(Value::Int(0)))
+                || self
                     .owned_array(&source)
-                    .is_some_and(|keys| keys.is_empty())
-            {
+                    .is_some_and(|keys| keys.is_empty());
+            if !unused {
                 self.count_and_continue(r)?;
             }
             return Ok(());
@@ -1182,7 +1183,9 @@ impl<H: Host> Runtime<'_, H> {
                 .and_then(fastutil_kind)
                 == Some("map")
                 && self.host.holds_collection(source);
-        // Nothing to copy, whatever else the constructor takes. A jar's own
+        // So does the comparator of a sorted source.
+        let comparator = first.ends_with("SortedMap;") && !self.is_naturally_ordered_map(source);
+        // Otherwise there is nothing to copy from an empty source. A jar's own
         // map may fill itself as it is read, so only a library one is trusted
         // to be as empty as the host holds it.
         let library_source = crate::expect_ref(source)
@@ -1190,6 +1193,7 @@ impl<H: Host> Runtime<'_, H> {
             .is_some_and(|class| class.starts_with("java/") || class.starts_with("it/unimi/"));
         if is_map
             && library_source
+            && !comparator
             && !self.collection_uncertain(source)
             && self.collection_elements(source)?.is_empty()
         {
@@ -1255,7 +1259,18 @@ impl<H: Host> Runtime<'_, H> {
                     r.owner == LINKED_OBJECT2BOOLEAN_MAP && r.descriptor == "()V",
                 );
             }
-            if kind == "map" {
+            // A comparator or a hash strategy stays with the collection, however
+            // few entries it is given, and neither is modelled. A `null`
+            // comparator is natural order.
+            let keeps = descriptor_arguments(&r.descriptor).iter().zip(args).any(
+                |(parameter, argument)| {
+                    (parameter.ends_with("Comparator;") || parameter.ends_with("Strategy;"))
+                        && *argument != Value::Ref(None)
+                },
+            );
+            if keeps {
+                self.count_and_continue(r)?;
+            } else if kind == "map" {
                 self.fill_fastutil_map(r, &receiver, args)?;
             }
             return Ok(Some(Value::Void));

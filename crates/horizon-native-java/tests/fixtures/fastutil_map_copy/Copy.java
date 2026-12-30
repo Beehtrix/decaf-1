@@ -1,14 +1,18 @@
 package demo;
 
+import it.unimi.dsi.fastutil.Hash;
 import it.unimi.dsi.fastutil.ints.Int2ObjectOpenHashMap;
 import it.unimi.dsi.fastutil.objects.Object2IntOpenHashMap;
 import it.unimi.dsi.fastutil.objects.Object2ObjectArrayMap;
 import it.unimi.dsi.fastutil.objects.Object2ObjectLinkedOpenHashMap;
+import it.unimi.dsi.fastutil.objects.Object2ObjectOpenCustomHashMap;
 import it.unimi.dsi.fastutil.objects.Object2ObjectOpenHashMap;
 import it.unimi.dsi.fastutil.objects.Object2ObjectRBTreeMap;
+import it.unimi.dsi.fastutil.objects.ObjectOpenCustomHashSet;
 import it.unimi.dsi.fastutil.objects.Reference2ObjectOpenHashMap;
 import java.util.*;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ConcurrentSkipListMap;
 import lib.Init;
 
 public class Copy {
@@ -318,7 +322,112 @@ public class Copy {
         }
     }
 
+    static final Hash.Strategy<String> IGNORE_CASE = new Hash.Strategy<String>() {
+        public int hashCode(String key) {
+            return key == null ? 0 : key.toLowerCase(Locale.ROOT).hashCode();
+        }
+
+        public boolean equals(String a, String b) {
+            return a == null ? b == null : a.equalsIgnoreCase(b);
+        }
+    };
+
+    static String putAndGet(Map<String, Integer> map) {
+        map.put("A", 1);
+        return "" + map.get("a");
+    }
+
+    public static String emptyComparatorSource() {
+        try {
+            return putAndGet(new Object2ObjectRBTreeMap<>(new TreeMap<String, Integer>(String.CASE_INSENSITIVE_ORDER)));
+        } catch (Exception e) {
+            return e.getClass().getName() + ": " + e.getMessage();
+        }
+    }
+
+    public static String emptySkipListSource() {
+        try {
+            return putAndGet(new Object2ObjectRBTreeMap<>(new ConcurrentSkipListMap<String, Integer>(String.CASE_INSENSITIVE_ORDER)));
+        } catch (Exception e) {
+            return e.getClass().getName() + ": " + e.getMessage();
+        }
+    }
+
+    public static String emptyComparatorAsMap() {
+        try {
+            Map<String, Integer> s = new TreeMap<>(String.CASE_INSENSITIVE_ORDER); return putAndGet(new Object2ObjectRBTreeMap<>(s));
+        } catch (Exception e) {
+            return e.getClass().getName() + ": " + e.getMessage();
+        }
+    }
+
+    public static String emptyStrategySource() {
+        try {
+            return putAndGet(new Object2ObjectOpenCustomHashMap<>(new HashMap<String, Integer>(), IGNORE_CASE));
+        } catch (Exception e) {
+            return e.getClass().getName() + ": " + e.getMessage();
+        }
+    }
+
+    public static String emptyStrategyArrays() {
+        try {
+            return putAndGet(new Object2ObjectOpenCustomHashMap<>(new String[0], new Integer[0], IGNORE_CASE));
+        } catch (Exception e) {
+            return e.getClass().getName() + ": " + e.getMessage();
+        }
+    }
+
+    public static String comparatorArrays() {
+        try {
+            return putAndGet(new Object2ObjectRBTreeMap<>(new String[0], new Integer[0], String.CASE_INSENSITIVE_ORDER));
+        } catch (Exception e) {
+            return e.getClass().getName() + ": " + e.getMessage();
+        }
+    }
+
+    public static String comparatorOnly() {
+        try {
+            return putAndGet(new Object2ObjectRBTreeMap<String, Integer>(String.CASE_INSENSITIVE_ORDER));
+        } catch (Exception e) {
+            return e.getClass().getName() + ": " + e.getMessage();
+        }
+    }
+
+    public static String nullComparator() {
+        try {
+            return putAndGet(new Object2ObjectRBTreeMap<String, Integer>((Comparator<String>) null));
+        } catch (Exception e) {
+            return e.getClass().getName() + ": " + e.getMessage();
+        }
+    }
+
+    public static String strategyOnly() {
+        try {
+            return putAndGet(new Object2ObjectOpenCustomHashMap<String, Integer>(IGNORE_CASE));
+        } catch (Exception e) {
+            return e.getClass().getName() + ": " + e.getMessage();
+        }
+    }
+
+    public static String strategySet() {
+        try {
+            Set<String> s = new ObjectOpenCustomHashSet<>(IGNORE_CASE); s.add("A"); return "" + s.contains("a");
+        } catch (Exception e) {
+            return e.getClass().getName() + ": " + e.getMessage();
+        }
+    }
+
     public static void main(String[] args) {
+        System.out.println("comparatorArrays=" + comparatorArrays());
+        System.out.println("comparatorOnly=" + comparatorOnly());
+        System.out.println("nullComparator=" + nullComparator());
+        System.out.println("strategyOnly=" + strategyOnly());
+        System.out.println("strategySet=" + strategySet());
+        System.out.println("emptyComparatorSource=" + emptyComparatorSource());
+        System.out.println("emptySkipListSource=" + emptySkipListSource());
+        System.out.println("emptyComparatorAsMap=" + emptyComparatorAsMap());
+        System.out.println("emptyStrategySource=" + emptyStrategySource());
+        System.out.println("emptyStrategyArrays=" + emptyStrategyArrays());
         System.out.println("referenceMap=" + referenceMap());
         System.out.println("lazySource=" + lazySource());
         System.out.println("unusedArrays=" + unusedArrays());
