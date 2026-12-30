@@ -1143,6 +1143,86 @@ impl<H: Host> Runtime<'_, H> {
         Ok(None)
     }
 
+    /// The entries a fastutil map constructor is given. A source map is copied
+    /// as `putAll` copies it, so the copy answers as a map filled that way
+    /// does. Counted: arrays that hold anything, a source that is not a map the
+    /// host holds, and a copy that would answer differently: from a sorted map
+    /// (its comparator goes with it), with a hash strategy, into a `Reference`
+    /// map (it compares by identity) or into a subclass, whose own `put` Java
+    /// would call.
+    fn fill_fastutil_map(
+        &mut self,
+        r: &MethodRef,
+        receiver: &Value,
+        args: &[Value],
+    ) -> Result<(), NativeError> {
+        let parameters = descriptor_arguments(&r.descriptor);
+        let (Some(first), Some(source)) = (parameters.first(), args.first()) else {
+            return Ok(());
+        };
+        if first.starts_with('[') {
+            let source = self.materialize_host_array(source.clone());
+            // `ArrayMap(keys, values, size)` may use none of the arrays.
+            if !matches!(args.get(2), Some(Value::Int(0)))
+                && !self
+                    .owned_array(&source)
+                    .is_some_and(|keys| keys.is_empty())
+            {
+                self.count_and_continue(r)?;
+            }
+            return Ok(());
+        }
+        if !first.ends_with("Map;") {
+            return Ok(());
+        }
+        let is_map = self.host_collection_kind(source)
+            == Some(crate::object_methods::CollectionKind::Map)
+            || crate::expect_ref(source)
+                .and_then(|marker| crate::jar_object::marker_class(marker))
+                .and_then(fastutil_kind)
+                == Some("map")
+                && self.host.holds_collection(source);
+        // Nothing to copy, whatever else the constructor takes. A jar's own
+        // map may fill itself as it is read, so only a library one is trusted
+        // to be as empty as the host holds it.
+        let library_source = crate::expect_ref(source)
+            .and_then(|marker| crate::jar_object::marker_class(marker))
+            .is_some_and(|class| class.starts_with("java/") || class.starts_with("it/unimi/"));
+        if is_map
+            && library_source
+            && !self.collection_uncertain(source)
+            && self.collection_elements(source)?.is_empty()
+        {
+            return Ok(());
+        }
+        let own_class = crate::expect_ref(receiver)
+            .and_then(|marker| crate::jar_object::marker_class(marker))
+            == Some(r.owner.as_str());
+        // A load factor may follow the map.
+        if !is_map
+            || !own_class
+            || first.ends_with("SortedMap;")
+            || r.owner.contains("Reference")
+            || parameters[1..].iter().any(|parameter| *parameter != "F")
+        {
+            self.count_and_continue(r)?;
+            return Ok(());
+        }
+        let put_all = MethodRef {
+            owner: "java/util/Map".into(),
+            name: "putAll".into(),
+            descriptor: "(Ljava/util/Map;)V".into(),
+        };
+        let mut call = [source.clone()];
+        if self
+            .invoke_collection_dispatch(&put_all, 0xb9, Some(receiver), &mut call, &[], "", "")?
+            .is_none()
+        {
+            self.host.invoke_instance(&put_all, receiver, &call)?;
+        }
+        Ok(())
+    }
+
     /// A fastutil collection's primitive overloads, answered through the
     /// `java.util` method they specialise.
     ///
@@ -1174,6 +1254,9 @@ impl<H: Host> Runtime<'_, H> {
                     &receiver,
                     r.owner == LINKED_OBJECT2BOOLEAN_MAP && r.descriptor == "()V",
                 );
+            }
+            if kind == "map" {
+                self.fill_fastutil_map(r, &receiver, args)?;
             }
             return Ok(Some(Value::Void));
         }
