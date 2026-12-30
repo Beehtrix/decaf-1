@@ -117,6 +117,10 @@ public class Probe {
         }
     }
 
+    public static String protectedSubclassInstanceLookups() throws Throwable {
+        return sub.Sub.protectedSubclassLookups();
+    }
+
     public static String protectedStaticSubclassLookup() throws Throwable {
         try {
             MethodHandles.Lookup lookup =
@@ -1001,6 +1005,10 @@ class PeerTarget2 {
 const OTHER_BASE: &str = r##"package other;
 
 public class Base {
+    protected Base() {}
+
+    protected void pv() {}
+
     protected static Object hidden() {
         return null;
     }
@@ -1010,6 +1018,40 @@ public class Base {
 const OTHER_CHILD: &str = r##"package other;
 
 public class Child extends Base {}
+"##;
+
+const OTHER_SUB: &str = r##"package sub;
+
+import java.lang.invoke.MethodHandles;
+import java.lang.invoke.MethodType;
+
+public class Sub extends other.Base {
+    public static String protectedSubclassLookups() throws Throwable {
+        String out = "";
+        try {
+            MethodHandles.lookup()
+                .findConstructor(other.Base.class, MethodType.methodType(void.class));
+            out += "|ctor-ok";
+        } catch (Throwable thrown) {
+            out += "|ctor-threw:" + thrown.getClass().getSimpleName();
+        }
+        try {
+            MethodHandles.lookup()
+                .findVirtual(other.Base.class, "pv", MethodType.methodType(void.class));
+            out += "|virt-ok";
+        } catch (Throwable thrown) {
+            out += "|virt-threw:" + thrown.getClass().getSimpleName();
+        }
+        try {
+            MethodHandles.lookup()
+                .findStatic(other.Base.class, "hidden", MethodType.methodType(Object.class));
+            out += "|stat-ok";
+        } catch (Throwable thrown) {
+            out += "|stat-threw:" + thrown.getClass().getSimpleName();
+        }
+        return out;
+    }
+}
 "##;
 
 fn javac() -> PathBuf {
@@ -1067,12 +1109,16 @@ impl Fixture {
         fs::create_dir_all(base.parent().unwrap()).unwrap();
         fs::write(&base, OTHER_BASE).unwrap();
         fs::write(&child, OTHER_CHILD).unwrap();
+        let sub = fixture.root.join("src/sub/Sub.java");
+        fs::create_dir_all(sub.parent().unwrap()).unwrap();
+        fs::write(&sub, OTHER_SUB).unwrap();
         let status = Command::new(javac())
             .args(["--release", "21", "-d"])
             .arg(&classes)
             .arg(&file)
             .arg(&base)
             .arg(&child)
+            .arg(&sub)
             .status()
             .unwrap();
         assert!(
@@ -1090,10 +1136,11 @@ impl Fixture {
         .unwrap();
         let mut jar_classes = files_under(&classes.join("demo"));
         jar_classes.extend(files_under(&classes.join("other")));
+        jar_classes.extend(files_under(&classes.join("sub")));
         for class in jar_classes {
-            // Only Probe.class and the nested Child interface go into the jar:
-            // the Library and LibraryClass class files stay out, so the runtime
-            // holds no method table for them.
+            // Only Probe.class, the other package classes, and the sub package
+            // classes go into the jar: the Library and LibraryClass class files
+            // stay out, so the runtime holds no method table for them.
             let name = class.file_name().unwrap().to_str().unwrap();
             if name.ends_with("$Library.class") || name.ends_with("$LibraryClass.class") {
                 continue;
@@ -1505,4 +1552,12 @@ fn recorded_subclass_lookup_allows_protected_static_access() {
     let (text, counted) = fixture.text_and_count("protectedStaticSubclassLookup");
     assert_eq!(text, "ok");
     assert_eq!(counted, 0);
+}
+
+#[test]
+fn cross_package_subclass_counts_protected_constructor_and_instance_method() {
+    let fixture = Fixture::build("protected-subclass");
+    let (text, counted) = fixture.text_and_count("protectedSubclassInstanceLookups");
+    assert_eq!(text, "|ctor-ok|virt-ok|stat-ok");
+    assert_eq!(counted, 2);
 }

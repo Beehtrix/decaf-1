@@ -301,14 +301,18 @@ impl<H: Host> Runtime<'_, H> {
     /// exact `privateLookupIn` target (or on the caller of
     /// `MethodHandles.lookup()`) passes for any visibility; a full-privilege
     /// lookup on a verified nestmate of the member's class passes for any
-    /// visibility (including private members); a protected member passes for
-    /// a recorded lookup class that extends the member's class; a same-package
-    /// peer passes unless the member is private; anything else is counted.
+    /// visibility (including private members); a protected static member passes
+    /// for a recorded lookup class that extends the member's class; a
+    /// protected constructor or instance method reached only through that
+    /// subclass branch is counted because Java narrows the receiver or rejects
+    /// the constructor; a same-package peer passes unless the member is
+    /// private; anything else is counted.
     fn lookup_member_is_accessible(
         &self,
         receiver: Option<&Value>,
         class: &str,
         access: u16,
+        allow_protected_subclass: bool,
     ) -> Result<bool, NativeError> {
         if access & 0x0001 != 0 {
             return Ok(true);
@@ -327,7 +331,8 @@ impl<H: Host> Runtime<'_, H> {
         {
             return Ok(true);
         }
-        if access & 0x0004 != 0
+        if allow_protected_subclass
+            && access & 0x0004 != 0
             && let Some(target) = host_invoke::lookup_class(value)
             && self.is_subclass_of(&target, class)
         {
@@ -930,7 +935,7 @@ impl<H: Host> Runtime<'_, H> {
                     }
                 }
                 if let Some(access) = matching {
-                    if !self.lookup_member_is_accessible(receiver, &class, access)?
+                    if !self.lookup_member_is_accessible(receiver, &class, access, wanted_static)?
                         && !self.merged_mixin_self_member_accessible(
                             receiver,
                             &class,
@@ -1057,7 +1062,12 @@ impl<H: Host> Runtime<'_, H> {
                         .unwrap_or_else(|| self.host.unknown_operand_call(r).map(Some));
                 };
                 if let Some(constructor) = file.method("<init>", &descriptor) {
-                    if !self.lookup_member_is_accessible(receiver, &class, constructor.access)? {
+                    if !self.lookup_member_is_accessible(
+                        receiver,
+                        &class,
+                        constructor.access,
+                        false,
+                    )? {
                         return self.host.unknown_operand_call(r).map(Some);
                     }
                     return Ok(method_handles::direct_handle(
